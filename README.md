@@ -39,9 +39,11 @@
 
 ## Play it in 3 steps
 
-1. **Download** the zip from [Releases](https://github.com/replayrevival/ste-recomp/releases/latest) and unpack it anywhere.
+1. **Download** the zip from [Releases](https://github.com/replayrevival/ste-recomp/releases/latest) and unpack it anywhere you can write (not Program Files).
 2. **Run the launcher** (`launcher.exe`) and point it at your own copy of the game: a disc image (.iso) or a folder.
 3. **Press PLAY.**
+
+> **Windows may warn you the first time.** It can say "Windows protected your PC" or "unknown app" because the launcher is not signed with a paid certificate yet. Choose **More info**, then **Run anyway**. The source code is public on GitHub, and every release lists its SHA-256 so you can check your download.
 
 ![The launcher](docs/screenshots/0.1.6_launcher_overview.png)
 
@@ -52,13 +54,29 @@
 - A graphics card that supports **DirectX 11**.
 - A controller is recommended. The keyboard works too.
 
-## What's new in v0.4.3
+## What's new in v0.4.4
 
-**After updating, open the launcher and press PLAY once** so your script mods are rebuilt from your own game files (a few seconds).
+**Game**
 
-- **Fixed:** with the Biollante mod on, the character grid no longer overlaps the screen above it. On the Solo Destruction screen the top row of tiles used to cover the bottom of the portrait card and the stats panel (also when a fourth icon wraps). The grid is a little smaller and sits under the panel and above the Back/Select hints, on every select screen and in 16:9, 21:9 and 4:3. With the mods off nothing changed.
-- **Still waiting for details:** a black picture during the attract movie and the globe on the ultrawide main menu (Fullscreen or Borderless? does the globe stay or only flash while going back?). If you see one, please [open an issue](https://github.com/replayrevival/ste-recomp/issues).
-- Biollante's third-row idea is inspired by ANILORAK's research (our own code; no code from ANILORAK used). Full credits: [CREDITS.md](https://github.com/replayrevival/ste-recomp/blob/main/CREDITS.md).
+- A newer runtime base (xboxrecomp v0.18.0 plus our patches). Menus, modes, photo mode, mods, sound and texture packs behave as in 0.4.3.
+- **Cheats in the in-game menu:** invulnerable (you), invulnerable (computer) and super damage against the computer apply **immediately** in a running match. The two "red" cheats take effect from the **next match**.
+- You can play straight from a read-only disc image (.iso); the launcher offers it.
+- **4:3 at 1280x960** keeps the original shape. Wide and ultrawide are as before.
+- Unlimited draw distance is unchanged (opt-in; the original distance stays the default).
+
+**Launcher**
+
+- A new home page with a big **PLAY** button; the sections are now along the top.
+- **Save backups with Restore:** your saves, settings, mod switches and your own mods are copied before an update and after a play session (never game files). The last 5 copies are kept. A copy can be large (a game save image is about 2.4 GB).
+- **Bring over my saves, settings and mods** from an older version.
+- A **Feedback** page that saves a small report zip on your desktop. Nothing is sent by the launcher.
+- **UI size** and **TV mode** under Settings, Launcher.
+
+**Not in this release:** online play over the internet (planned for 0.6).
+
+**Known issues:** a black picture during the attract movie on some runs; the globe on the ultrawide main menu; the rocket body is not visible in flight at the original draw distance; two isolated 3-second freezes were seen in testing and are not explained; TV mode's automatic switch-on is not tested on a Steam Deck; Windows only.
+
+**Credits:** the new home page and TV mode are inspired by the design of Quiver Launcher and RecompLauncher (design inspiration only; no code used). Fonts Inter and Exo 2 (SIL OFL). Full credits: [CREDITS.md](https://github.com/replayrevival/ste-recomp/blob/main/CREDITS.md).
 
 ## What's new in v0.4.2
 
@@ -107,6 +125,12 @@ Making mods? See the [modding guide](https://github.com/replayrevival/launcher/b
 **Can I mod it?** Yes. The launcher installs mods from a zip or a folder, and there is a step-by-step guide for retexturing a monster, file mods, patch mods and every setting you can change: the [modding guide](https://github.com/replayrevival/launcher/blob/main/docs/MODDING.md). Mods must never contain game files.
 
 **Linux, Mac or Steam Deck?** Windows only for now. Linux and Mac are planned for later. A guide for trying it with Proton on Linux is in [docs/TESTING_PROTON.md](docs/TESTING_PROTON.md), but it is not officially supported yet.
+
+**How do I update?** The download is portable: your saves, settings and mods sit next to the program.
+
+1. Unzip the new version into a **new folder** next to the old one. Don't unzip over the old one, and keep it for now.
+2. Run `launcher.exe` in the new folder and press **Bring over my saves, settings and mods from my old version**. Your old folder is only read: nothing in it is moved, changed or deleted.
+3. Press **PLAY** once. The launcher rebuilds your script mods from your own game files.
 
 **Where do I report bugs?** If the game stops, press **Save crash report** in the launcher and attach the zip to an [issue](https://github.com/replayrevival/ste-recomp/issues) after you have looked it over. Please add your Windows version, graphics card and what you did. Never attach game files.
 
