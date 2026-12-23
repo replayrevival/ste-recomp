@@ -23,6 +23,8 @@ Everything here is included in this repository, linked into the executable, or s
 | SDL3 (libsdl-org) | https://github.com/libsdl-org/SDL | 3.4.18 | zlib | not stored here; fetched at build time and linked statically; used by `ste/src/ste_sdlinput.c` (gamepads, keyboard bindings) |
 | Kenney Input Prompts | https://kenney.nl/assets/input-prompts | 1.5 (zip SHA-256 `ac2fcf599080b0f3ba2d174c9474db6df1a0e96ff0662580e2da79a122ab78a1`) | CC0 1.0 | not stored here; the button pictures (Xbox Series and PlayStation Series colour buttons) ship in the release package as the optional "button prompts" texture packs |
 | AMD FidelityFX Super Resolution 1.0 (`ffx_a.h`, `ffx_fsr1.h`) | https://github.com/GPUOpen-Effects/FidelityFX-FSR | commit `a21ffb8` | MIT | not stored here; the shader sources ship in the launcher package (`fsr1` folder) for the optional scan-out upscaler |
+| SMAA 1x (Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, Diego Gutierrez) | https://github.com/iryoku/smaa | commit `71c806a` | MIT | from 0.4.5: `AreaTex.h`, `SearchTex.h` unchanged and `SMAA.hlsl` (two sampler registers added) compiled into the game; the optional anti-aliasing filter |
+| AMD FidelityFX CAS (`ffx_cas.h`) | https://github.com/GPUOpen-Effects/FidelityFX-CAS | commit `9fabcc9` | MIT | from 0.4.5: its sharpen-only filter ported into our shader in `ste/src/ste_postfx.c`; the optional sharpening |
 | Microsoft Visual C++ runtime | Microsoft | VS 2022 | Microsoft redistributable terms | `vcruntime140*.dll`, `msvcp140.dll` shipped app-local in binary releases |
 
 Our own code is GPL-2.0-or-later. Because GPL components are linked in, binaries are distributed under the GPL with the
