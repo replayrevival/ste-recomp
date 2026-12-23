@@ -266,7 +266,8 @@ void xbox_mods_init(const WCHAR *game_dir)
     jv *order = NULL; int idx[MODS_MAX], i, j; char xbe_hash[65] = "";
     if (g_mods_ready) return;
     g_mods_ready = 1;
-    e = getenv("STE_MODS"); if (e && *e == '0') { g_mods_off = 1; return; }
+    wcsncpy_s(g_game_dir, MAX_PATH, game_dir, _TRUNCATE);   /* kept even with the mods system off: the online session recipe hashes default.xbe from here */
+    e = getenv("STE_MODS"); if (e && *e == 48) { g_mods_off = 1; return; }
     wcsncpy_s(g_game_dir, MAX_PATH, game_dir, _TRUNCATE);
     e = getenv("STE_MODS_DIR");
     if (e && *e) MultiByteToWideChar(CP_UTF8, 0, e, -1, root, MAX_PATH);
@@ -301,7 +302,8 @@ void xbox_mods_init(const WCHAR *game_dir)
         if (en && en->t == J_OBJ) for (i = 0; i < en->nk; i++) if (en->keys[i] && en->kids[i]->t == J_BOOL) { j = find_mod(en->keys[i]); if (j >= 0) g_mods[j].enabled = en->kids[i]->b; }
     }
     e = getenv("STE_MODS_ENABLE");   /* test/launcher override: ONLY these ids (comma separated) are enabled; order.json/manifest flags are ignored for enabling */
-    if (e && *e) {
+    if (e && !_stricmp(e, "none")) { for (i = 0; i < g_nmods; i++) g_mods[i].enabled = 0; }   /* c477: explicit "no mods" (an empty value means no override) */
+    else if (e && *e) {
         char list[512]; char *tok, *ctx = NULL; strncpy_s(list, sizeof list, e, _TRUNCATE);
         for (i = 0; i < g_nmods; i++) g_mods[i].enabled = 0;
         for (tok = strtok_s(list, ",", &ctx); tok; tok = strtok_s(NULL, ",", &ctx)) { j = find_mod(tok); if (j >= 0) g_mods[j].enabled = 1; else fprintf(stderr, "[MODS] STE_MODS_ENABLE names unknown mod '%s'\n", tok); }
@@ -424,3 +426,46 @@ void xbox_mods_report_append(const char *line)
     f = _wfopen(path, L"a"); if (!f) return;
     fprintf(f, "%s\n", line); fclose(f);
 }
+
+#ifdef STE_WITH_ONLINE
+/* ---- online session recipe (docs\ONLINE_SESSION_SYNC.md): the active GAMEPLAY mods as text lines for nvsession.c ------------------------------------------------------------
+ * "mod=<id>|<version>|<sha256 of manifest.json>|<redistributable 0/1>|<kind recipe|assets>" per active mod whose manifest does not say "affects_gameplay": false (missing = true),
+ * then "built=<id>|<game-relative path>|<sha256 of the file the game really opens>" for each override of such a mod. Returns the length, 0 if the mods system is off. */
+int xbox_mods_session_lines(char *out, size_t cap)
+{
+    size_t o = 0; int k; size_t i;
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    if (!g_mods_ready || g_mods_off) return 0;
+    for (k = 0; k < g_nactive; k++) {
+        mod_t *M = &g_mods[g_active[k]]; jv *ag = jget(M->manifest, "affects_gameplay"), *rd = jget(M->manifest, "redistributable");
+        WCHAR mp[MAX_PATH]; char mh[65]; const char *kind;
+        if (ag && ag->t == J_BOOL && !ag->b) continue;
+        swprintf_s(mp, MAX_PATH, L"%s\\manifest.json", M->dir); sha256_file_hex(mp, mh);
+        kind = (jget(M->manifest, "patches") || !_stricmp(jgets(M->manifest, "kind", ""), "recipe")) ? "recipe" : "assets";
+        o += (size_t)snprintf(out + o, cap - o, "mod=%s|%s|%s|%d|%s\n", M->id, M->version, mh, (rd && rd->t == J_BOOL && rd->b) ? 1 : 0, kind);
+        if (o >= cap - 200) return (int)o;
+    }
+    for (i = 0; i < g_ov_cap; i++) if (g_ov[i].rel) {
+        mod_t *M = &g_mods[g_ov[i].mod]; jv *ag = jget(M->manifest, "affects_gameplay"); char h[65]; char rel8[MAX_PATH * 2];
+        if (ag && ag->t == J_BOOL && !ag->b) continue;
+        sha256_file_hex(g_ov[i].host, h);
+        WideCharToMultiByte(CP_UTF8, 0, g_ov[i].rel, -1, rel8, (int)sizeof rel8, NULL, NULL);
+        o += (size_t)snprintf(out + o, cap - o, "built=%s|%s|%s\n", M->id, rel8, h);
+        if (o >= cap - 200) break;
+    }
+    return (int)o;
+}
+
+#endif /* STE_WITH_ONLINE */
+
+/* SHA-256 (hex) of the running game's retail default.xbe, "" if unreadable */
+void xbox_mods_retail_sha(char out[65])
+{
+    WCHAR p[MAX_PATH]; out[0] = 0;
+    if (!g_game_dir[0]) return;
+    swprintf_s(p, MAX_PATH, L"%s\\default.xbe", g_game_dir); sha256_file_hex(p, out);
+}
+
+/* SHA-256 (hex) of any file, for the exe identity; the hashing helper stays private to this file */
+void xbox_mods_sha256_file(const WCHAR *path, char out[65]) { sha256_file_hex(path, out); }

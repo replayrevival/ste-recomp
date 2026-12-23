@@ -377,7 +377,7 @@ static struct {
 } g_config = {
     .audio = {
         .volume_limit = 1.0f,
-        .hrtf = false,
+        .hrtf = false,       /* kept from the v0.14-based tree (upstream v0.18 turned it on) */
         .use_dsp = false, /* xemu default: DSPs step 1000 cycles/frame, output at VP */
         .use_dsp_jit = false,
         .vp = { .num_workers = 1 },

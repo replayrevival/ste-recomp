@@ -1,21 +1,25 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: MIT */
 /*
- * nvnet.c -- Xbox network card (nForce NIC, MMIO at 0xFEF00000): LOGGING ONLY.
+ * nvnet.c -- Xbox network card (nForce NIC, MMIO at 0xFEF00000): register trace, a minimal NIC model and a built-in virtual router.
  *
- * Step 1 of the online Phase 1 plan (docs\REPORT_BETA_RESEARCH.md, section 2): find out which registers the
- * title's XNET driver really touches, in what order, before any behaviour is written.
+ * What it does
+ *  - Trace (RECOMP_NIC_TRACE=1): the NIC page is made inaccessible, every access is trapped by the shared MMIO decoder, logged and answered
+ *    from a shadow copy that behaves like the plain RAM it replaces. Logging only.
+ *  - Emulation (RECOMP_ETHERNET_LINK=up, or a transport that asks for it, see nvnet_transport.h): PHY link up, a factory MAC (see
+ *    kernel_xbox.c, NV setting 0x101), TX/RX descriptor rings, contiguous RX buffers, interrupts + DPC, and a virtual router (10.77.0.1)
+ *    that answers DHCP and ARP so the title's XNet start-up completes. Frames the title transmits go to the active transport;
+ *    frames from the transport are delivered to the title with xbox_NvnetInject().
  *
- * Opt-in: STE_NIC_TRACE=1 (otherwise nothing changes: the page stays plain RAM, as before).
- * With it set the NIC page is made inaccessible, every access is trapped by the shared MMIO decoder, logged
- * and answered from a shadow copy that behaves exactly like the plain RAM it replaces (a write is read back).
- * So the title sees the same values as without the trace; only the log is new.
+ * Behavioural reference: xemu's hw/xbox/nvnet (GPL-2.0-or-later) was read to learn how the hardware is meant to behave (register meanings,
+ * descriptor layout, interrupt flow). No code or register-macro names are copied from it; this file is our own code. See CREDITS.
  *
- * Log: stderr lines "[NIC] <ms> W|R +0xOFF/size = 0xVALUE", capped by STE_NIC_TRACE_MAX (default 20000),
- * then a per-offset summary at the report call. Own code; no code from xemu or any other project.
+ * Environment (each RECOMP_ name also accepts the older STE_ spelling): RECOMP_ETHERNET_LINK, RECOMP_NIC_TRACE, RECOMP_NIC_TRACE_MAX,
+ * RECOMP_NIC_CALLTRACE, RECOMP_NIC_MAC, RECOMP_NIC_SLOT (older name: STE_ONLINE_SLOT), RECOMP_NIC_TRANSPORT (nvnet_udp.c).
  */
 #define _CRT_RAND_S
 #include <stdlib.h>
 #include "nvnet.h"
+#include "nvnet_transport.h"
 #include "xbox_memory_layout.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +42,28 @@ static unsigned s_max = 20000, s_lines;
 static unsigned s_cnt_r[NIC_SIZE / 4], s_cnt_w[NIC_SIZE / 4];
 static uint32_t s_last[NIC_SIZE / 4];
 static DWORD    s_t0;
+
+/* RECOMP_<name>, else the older STE_<name> */
+const char *xbox_NvnetEnv(const char *name)
+{
+    char k[96]; const char *v;
+    snprintf(k, sizeof k, "RECOMP_%s", name); v = getenv(k);
+    if (v && *v) return v;
+    snprintf(k, sizeof k, "STE_%s", name); v = getenv(k);
+    return (v && *v) ? v : NULL;
+}
+
+/* ---- transports (nvnet_transport.h) ---- */
+#define MAX_TRANSPORTS 4
+static const xbox_nic_transport *s_transports[MAX_TRANSPORTS];
+static const xbox_nic_transport *s_active;
+int xbox_NvnetRegisterTransport(const xbox_nic_transport *t)
+{
+    int i;
+    if (!t || !t->wants_link || !t->tx) return 1;
+    for (i = 0; i < MAX_TRANSPORTS; i++) { if (s_transports[i] == t) return 0; if (!s_transports[i]) { s_transports[i] = t; return 0; } }
+    return 1;
+}
 
 static uint64_t nic_read(void *dev, uint32_t off, int size)
 {
@@ -125,12 +151,12 @@ static void nic_dump_tx(void)
 
 /* ======================================================================================================================
  * c448: minimal NIC model + virtual switch. ONLY with STE_ETHERNET_LINK=up (online mode); default builds never get here.
- * Own code (GPL-2.0-or-later), written from the register/descriptor behaviour recorded by the c443-c447 traces.
+ * Own code (MIT), written from the register/descriptor behaviour recorded by the c443-c447 traces.
  *  - TX ring (+0x100, low half of +0x108): frames the title queues are taken, OWN cleared, TX_OK (0x10) raised.
  *  - RX ring (+0x104, high half): frames for the title are copied into its NIC-owned buffers, OWN cleared, RX (0x02) raised.
  *  - Interrupt status +0x000 (write-1-to-clear), mask +0x004; the title's ISR on vector 4 is called from the NIC thread.
  *  - Virtual router 10.77.0.1: answers DHCP DISCOVER/REQUEST and ARP for itself; everything else is logged ("[NICEMU]").
- * The tunnel (later) plugs into nic_tx_frame() / nic_rx_push().
+ * A transport plugs into nic_tx_frame() / nic_rx_push().
  * ====================================================================================================================*/
 typedef void (*nic_func_t)(void);
 extern nic_func_t recomp_lookup(uint32_t xbox_va);
@@ -173,7 +199,8 @@ int xbox_NvnetGetMac(uint8_t mac[6])
     char buf[64]; unsigned v[6]; int i;
     if (!s_emu) return 0;
     if (!s_mac_ready) {
-        GetPrivateProfileStringA("nic", "mac", "", buf, sizeof buf, ".\\ste_nic.ini");
+        { const char *em = xbox_NvnetEnv("NIC_MAC"); if (em && *em) { strncpy(buf, em, sizeof buf - 1); buf[sizeof buf - 1] = 0; } else   /* test override (two instances on one PC) */
+        GetPrivateProfileStringA("nic", "mac", "", buf, sizeof buf, ".\\ste_nic.ini"); }
         if (sscanf(buf, "%2x:%2x:%2x:%2x:%2x:%2x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6 && (v[0] & 2) && !(v[0] & 1)) {
             for (i = 0; i < 6; i++) s_my_mac[i] = (uint8_t)v[i];
         } else {
@@ -191,6 +218,9 @@ int xbox_NvnetGetMac(uint8_t mac[6])
 }
 
 volatile DWORD g_nic_trace_until;   /* c457: window (GetTickCount) during which the research call trace logs; set when a frame is delivered with STE_NIC_CALLTRACE=1 */
+static void nic_rx_push(const uint8_t *f, unsigned n);
+void xbox_NvnetInject(const uint8_t *f, unsigned n) { nic_rx_push(f, n); }
+void xbox_NvnetClientIp(uint8_t ip[4]) { memcpy(ip, s_client_ip, 4); }
 static void nic_rx_push(const uint8_t *f, unsigned n)
 {
     if (n > sizeof s_rxq[0].d) return;
@@ -209,29 +239,29 @@ static uint16_t ip_csum(const uint8_t *p, unsigned n)
 }
 
 /* DHCP server side of the virtual router (DISCOVER -> OFFER, REQUEST -> ACK). rq = the BOOTP payload of the title's frame. */
-static void nic_dhcp(const uint8_t *rq, unsigned n, const uint8_t *src_mac)
+static int nic_dhcp(const uint8_t *rq, unsigned n, const uint8_t *src_mac, const uint8_t *cip, uint8_t *outf, unsigned *olen)
 {
     uint8_t f[600]; uint8_t *bp, *o; unsigned i, type = 0, len;
     uint16_t cs;
-    if (n < 240 || rq[0] != 1 || rq[236] != 99 || rq[237] != 130 || rq[238] != 83 || rq[239] != 99) return;
+    if (n < 240 || rq[0] != 1 || rq[236] != 99 || rq[237] != 130 || rq[238] != 83 || rq[239] != 99) return 1;
     for (i = 240; i + 1 < n && rq[i] != 255;) {
         if (rq[i] == 0) { i++; continue; }
         if (rq[i] == 53 && rq[i + 1] >= 1 && i + 2 < n) type = rq[i + 2];
         i += 2u + rq[i + 1];
     }
-    if (type != 1 && type != 3) { EMU_LOG("DHCP type %u ignored", type); return; }
+    if (type != 1 && type != 3) { EMU_LOG("DHCP type %u ignored", type); return 1; }
     memset(f, 0, sizeof f);
     if (rq[10] & 0x80) memset(f, 0xFF, 6); else memcpy(f, rq + 28, 6);   /* c455: BOOTP broadcast flag set -> broadcast; else unicast to chaddr (RFC 2131 4.1) */
     memcpy(f + 6, k_router_mac, 6);
     f[12] = 0x08; f[13] = 0x00;
     f[14] = 0x45; f[22] = 64; f[23] = 17;     /* IPv4, TTL 64, UDP */
-    memcpy(f + 26, k_router_ip, 4); if (rq[10] & 0x80) memset(f + 30, 0xFF, 4); else memcpy(f + 30, s_client_ip, 4);
+    memcpy(f + 26, k_router_ip, 4); if (rq[10] & 0x80) memset(f + 30, 0xFF, 4); else memcpy(f + 30, cip, 4);
     f[34] = 0; f[35] = 67; f[36] = 0; f[37] = 68;
     bp = f + 42;
     bp[0] = 2; bp[1] = 1; bp[2] = 6; bp[3] = 0;
     memcpy(bp + 4, rq + 4, 4);                /* xid */
     memcpy(bp + 10, rq + 10, 2);              /* flags */
-    memcpy(bp + 16, s_client_ip, 4);          /* yiaddr */
+    memcpy(bp + 16, cip, 4);          /* yiaddr */
     memcpy(bp + 20, k_router_ip, 4);          /* siaddr */
     memcpy(bp + 28, rq + 28, 16);             /* chaddr */
     bp[236] = 99; bp[237] = 130; bp[238] = 83; bp[239] = 99;
@@ -257,35 +287,56 @@ static void nic_dhcp(const uint8_t *rq, unsigned n, const uint8_t *src_mac)
         f[40] = (uint8_t)(cs >> 8); f[41] = (uint8_t)cs;
     }
     if (len < 60) len = 60;
-    EMU_LOG("DHCP %s from %02x:%02x:%02x:%02x:%02x:%02x -> %s %u.%u.%u.%u", type == 1 ? "DISCOVER" : "REQUEST", src_mac[0], src_mac[1], src_mac[2], src_mac[3], src_mac[4], src_mac[5], type == 1 ? "OFFER" : "ACK", s_client_ip[0], s_client_ip[1], s_client_ip[2], s_client_ip[3]);
-    nic_rx_push(f, len);
+    EMU_LOG("DHCP %s from %02x:%02x:%02x:%02x:%02x:%02x -> %s %u.%u.%u.%u", type == 1 ? "DISCOVER" : "REQUEST", src_mac[0], src_mac[1], src_mac[2], src_mac[3], src_mac[4], src_mac[5], type == 1 ? "OFFER" : "ACK", cip[0], cip[1], cip[2], cip[3]);
+    memcpy(outf, f, len); *olen = len;
+    return 1;
 }
 
-/* every frame the title transmits arrives here (tunnel hook point) */
-static void nic_tx_frame(const uint8_t *f, unsigned n)
+/* The virtual router (10.77.0.1): DHCP server and ARP for itself. Returns 1 if it consumed the frame (reply in out/olen, olen 0 = none), else 0.
+ * Used by the local fallback below and by the tunnel's virtual switch (one call per player, client_ip = that player's address). */
+int xbox_NvnetRouter(const uint8_t *f, unsigned n, const uint8_t client_ip[4], uint8_t *out, unsigned *olen)
 {
-    unsigned et, k;
-    if (n < 14) { EMU_LOG("runt frame %u bytes", n); return; }
+    unsigned et;
+    *olen = 0;
+    if (n < 14) return 0;
     et = (unsigned)(f[12] << 8 | f[13]);
     if (et == 0x0806 && n >= 42) {                       /* ARP */
         unsigned op = (unsigned)(f[20] << 8 | f[21]);
-        EMU_LOG("ARP op %u who-has %u.%u.%u.%u tell %u.%u.%u.%u", op, f[38], f[39], f[40], f[41], f[28], f[29], f[30], f[31]);
         if (op == 1 && !memcmp(f + 38, k_router_ip, 4)) {
-            uint8_t r[60]; memset(r, 0, sizeof r);
-            memcpy(r, f + 6, 6); memcpy(r + 6, k_router_mac, 6); r[12] = 8; r[13] = 6;
-            r[14] = 0; r[15] = 1; r[16] = 8; r[17] = 0; r[18] = 6; r[19] = 4; r[21] = 2;
-            memcpy(r + 22, k_router_mac, 6); memcpy(r + 28, k_router_ip, 4);
-            memcpy(r + 32, f + 22, 6);       memcpy(r + 38, f + 28, 4);
-            nic_rx_push(r, 60);
+            memset(out, 0, 60);
+            memcpy(out, f + 6, 6); memcpy(out + 6, k_router_mac, 6); out[12] = 8; out[13] = 6;
+            out[14] = 0; out[15] = 1; out[16] = 8; out[17] = 0; out[18] = 6; out[19] = 4; out[21] = 2;
+            memcpy(out + 22, k_router_mac, 6); memcpy(out + 28, k_router_ip, 4);
+            memcpy(out + 32, f + 22, 6);       memcpy(out + 38, f + 28, 4);
+            *olen = 60; return 1;
         }
-        return;
+        return 0;
     }
+    if (et == 0x0800 && n >= 42 && f[23] == 17) {         /* IPv4/UDP to port 67 = DHCP server */
+        unsigned ihl = (unsigned)(f[14] & 15) * 4;
+        if (ihl >= 20 && n >= 14 + ihl + 8 && (unsigned)(f[16 + ihl] << 8 | f[17 + ihl]) == 67)
+            return nic_dhcp(f + 14 + ihl + 8, n - 14 - ihl - 8, f + 6, client_ip, out, olen);
+    }
+    return 0;
+}
+
+/* every frame the title transmits arrives here. With a transport active it goes to the transport; otherwise the local fallback:
+ * the router answers DHCP/ARP, everything else is only logged ("[NICEMU]", sampled). */
+static void nic_tx_frame(const uint8_t *f, unsigned n)
+{
+    unsigned et, k;
+    if (s_active) { s_active->tx(f, n); return; }
+    if (n < 14) { EMU_LOG("runt frame %u bytes", n); return; }
+    {   uint8_t r[640]; unsigned rl = 0;
+        if (xbox_NvnetRouter(f, n, s_client_ip, r, &rl)) { if (rl) nic_rx_push(r, rl); return; }
+    }
+    et = (unsigned)(f[12] << 8 | f[13]);
+    if (et == 0x0806 && n >= 42) { EMU_LOG("ARP op %u who-has %u.%u.%u.%u tell %u.%u.%u.%u", (unsigned)(f[20] << 8 | f[21]), f[38], f[39], f[40], f[41], f[28], f[29], f[30], f[31]); return; }
     if (et == 0x0800 && n >= 42 && f[23] == 17) {         /* IPv4/UDP */
         unsigned ihl = (unsigned)(f[14] & 15) * 4, sp, dp;
         if (ihl >= 20 && n >= 14 + ihl + 8) {
             sp = (unsigned)(f[14 + ihl] << 8 | f[15 + ihl]); dp = (unsigned)(f[16 + ihl] << 8 | f[17 + ihl]);
-            if (dp == 67) { nic_dhcp(f + 14 + ihl + 8, n - 14 - ihl - 8, f + 6); return; }
-            {   /* c459: sampled log (first 3 in full, then every 100th) so a long session fits: counts, rate and a full hex of a few frames */
+            {   /* c459: sampled log (first 3 in full, then every 100th) so a long session fits */
                 static unsigned nudp; static DWORD t_first;
                 nudp++; if (nudp == 1) t_first = GetTickCount();
                 if (nudp <= 3 || nudp % 100 == 0) {
@@ -420,17 +471,23 @@ void xbox_NvnetInit(void)
     const char *e, *m;
     if (done) return;
     done = 1;
-    e = getenv("STE_NIC_TRACE");
+    e = xbox_NvnetEnv("NIC_TRACE");
     s_trace = e && *e && *e != '0';
-    e = getenv("STE_ETHERNET_LINK");
+    e = xbox_NvnetEnv("ETHERNET_LINK");
     s_emu = e && !_stricmp(e, "up");
+    {   int i;   /* the built-in UDP transport is always known; others register themselves before this point */
+        xbox_NvnetRegisterTransport(xbox_NvnetUdpTransport());
+        for (i = 0; i < MAX_TRANSPORTS && !s_active; i++)
+            if (s_transports[i] && s_transports[i]->wants_link()) s_active = s_transports[i];
+        if (s_active) { _putenv("RECOMP_ETHERNET_LINK=up"); s_emu = 1; }   /* a transport that is configured implies link up */
+    }
     if (!s_trace && !s_emu) return;
-    m = getenv("STE_NIC_TRACE_MAX");
+    m = xbox_NvnetEnv("NIC_TRACE_MAX");
     if (m && atoi(m) > 0) s_max = (unsigned)atoi(m);
     if (!s_trace) s_max = 0;      /* emulation without the register trace: only the [NICEMU] lines */
     if (s_emu) {
-        { const char *ct = getenv("STE_NIC_CALLTRACE"); s_calltrace = ct && *ct && *ct != 0x30; }
-        const char *sl = getenv("STE_ONLINE_SLOT");   /* 1..4: which address the virtual router hands out (10.77.0.<slot+1>) */
+        { const char *ct = xbox_NvnetEnv("NIC_CALLTRACE"); s_calltrace = ct && *ct && *ct != 0x30; }
+        const char *sl = xbox_NvnetEnv("NIC_SLOT"); if (!sl) sl = getenv("STE_ONLINE_SLOT");   /* 1..4: which address the virtual router hands out (10.77.0.<slot+1>) */
         if (sl && atoi(sl) >= 1 && atoi(sl) <= 4) s_client_ip[3] = (uint8_t)(atoi(sl) + 1);
         InitializeCriticalSection(&s_rxq_lock);
     }
@@ -448,7 +505,8 @@ void xbox_NvnetInit(void)
     if (s_emu) {
         HANDLE th = CreateThread(NULL, 0, nic_thread, NULL, 0, NULL);
         if (th) CloseHandle(th);
-        fprintf(stderr, "  NIC emulation (online mode, STE_ETHERNET_LINK=up): minimal NIC + virtual router 10.77.0.1, client %u.%u.%u.%u\n", s_client_ip[0], s_client_ip[1], s_client_ip[2], s_client_ip[3]);
+        if (s_active && s_active->start && s_active->start()) fprintf(stderr, "  [NICEMU] transport '%s' failed to start\n", s_active->name);
+        fprintf(stderr, "  NIC emulation (RECOMP_ETHERNET_LINK=up, transport %s): minimal NIC + virtual router 10.77.0.1, client %u.%u.%u.%u\n", s_active ? s_active->name : "none", s_client_ip[0], s_client_ip[1], s_client_ip[2], s_client_ip[3]);
     }
     fflush(stderr);
 }

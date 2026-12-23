@@ -8,8 +8,8 @@ param(
   [Parameter(Mandatory=$true)][string]$Xbe,
   [string]$Out = "build",
   [string]$Sdl3Src = "",
-  [string]$Version = "0.1.0",
-  [int]$BuildNumber = 260,             # printed by --version and stored in the version resource (STE_CANDIDATE_ID)
+  [string]$Version = "0.4.4",
+  [int]$BuildNumber = 485,             # printed by --version and stored in the version resource (STE_CANDIDATE_ID)
   [string]$Python = "python",
   [string]$CMakeGenerator = "",         # default: chosen from the Visual Studio version that is used
   [string]$Vcvars = "",
@@ -56,7 +56,7 @@ if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {   # fall back to t
 # --- 1. runtime libraries (kernel, d3d8, nv2a, apu, ...)
 Write-Host "== runtime libraries"
 & cmake -S "$Root\xboxrecomp" -B $RtBuild @GenArgs | Out-Host; if ($LASTEXITCODE) { throw "cmake configure (runtime)" }
-& cmake --build $RtBuild --config Release --target xbox_kernel xbox_d3d8 xbox_dsound xbox_input xbox_usb xbox_apu xbox_nv2a xbox_video recomp_exit_hook -j | Out-Host; if ($LASTEXITCODE) { throw "cmake build (runtime)" }
+& cmake --build $RtBuild --config Release --target xbox_kernel xbox_d3d8 xbox_dsound xbox_input xbox_usb xbox_apu xbox_nv2a xbox_video recomp_exit_hook host_time xbox_input_map -j | Out-Host; if ($LASTEXITCODE) { throw "cmake build (runtime)" }
 
 # --- 2. SDL3 (static; gamepad input)
 Write-Host "== SDL3"
@@ -146,13 +146,14 @@ $bat = @(
   "cl $gdef /Od /Fo`"$Obj\recomp_dispatch.obj`" `"$Gen\generated\recomp_dispatch.c`"",
   "cl $gdef /Od /Fo`"$Obj\recomp_stubs_unresolved.obj`" `"$Gen\generated\recomp_stubs_unresolved.c`""
 )
-$hdef = "/nologo /c /W3 /Od /Zi /MD /D WIN32_LEAN_AND_MEAN $Inc"
+$hdef = "/nologo /c /W3 /O2 /Zi /MD /D WIN32_LEAN_AND_MEAN $Inc"
 $bat += "cl $hdef /D STE_VERSION=\`"$Version\`" /Fo`"$Obj\main.obj`" `"$Src\main.c`""
 $bat += "cl $hdef /Fo`"$Obj\recomp_manual.obj`" `"$Src\recomp_manual.c`""
 $bat += "cl $hdef /Fo`"$Obj\ste_pb_hook.obj`" `"$Src\ste_pb_hook.c`""
 $bat += "cl $hdef /Fo`"$Obj\ste_photo.obj`" `"$Src\ste_photo.c`""
 $bat += "cl $hdef /I `"$Sdl3Src\include`" /Fo`"$Obj\ste_sdlinput.obj`" `"$Src\ste_sdlinput.c`""
 $bat += "cl $hdef /Fo`"$Obj\ste_text.obj`" `"$Src\ste_text.c`""
+$bat += "cl $hdef /I `"$Sdl3Src\include`" /Fo`"$Obj\ste_textentry.obj`" `"$Src\ste_textentry.c`""
 $bat += "cl $hdef /Fo`"$Obj\ste_settings_glue.obj`" `"$Src\ste_settings_glue.c`""
 $bat += "cl $hdef /Fo`"$Obj\ste_candidate_id.obj`" `"$Obj\ste_candidate_id.c`""
 $bat += "rc /nologo /fo `"$Obj\ste_version.res`" `"$Obj\ste_version.rc`""
@@ -162,9 +163,10 @@ foreach ($c in $bat) { Invoke-VS $c }
 Write-Host "== linking"
 $L = "$RtBuild\src"
 $libs = @("apu\Release\xbox_apu.lib", "audio\Release\xbox_dsound.lib", "d3d\Release\xbox_d3d8.lib", "input\Release\xbox_input.lib", "kernel\Release\xbox_kernel.lib",
-          "nv2a\Release\xbox_nv2a.lib", "usb\Release\xbox_usb.lib", "video\Release\xbox_video.lib", "platform\Release\recomp_exit_hook.lib") | ForEach-Object { "`"$L\$_`"" }
+          "nv2a\Release\xbox_nv2a.lib", "usb\Release\xbox_usb.lib", "video\Release\xbox_video.lib", "platform\Release\recomp_exit_hook.lib",
+          "platform\Release\host_time.lib", "input\mapping\Release\xbox_input_map.lib") | ForEach-Object { "`"$L\$_`"" }
 $objs = (Get-ChildItem "$Obj\*.obj" | ForEach-Object { "`"$($_.FullName)`"" }) -join " "
-$sys = "setupapi.lib imm32.lib version.lib oleaut32.lib advapi32.lib cfgmgr32.lib psapi.lib d3d11.lib dxgi.lib dxguid.lib xinput.lib winmm.lib dbghelp.lib user32.lib gdi32.lib kernel32.lib shell32.lib ole32.lib d3dcompiler.lib"
+$sys = "ws2_32.lib setupapi.lib imm32.lib version.lib oleaut32.lib advapi32.lib cfgmgr32.lib psapi.lib d3d11.lib dxgi.lib dxguid.lib xinput.lib winmm.lib dbghelp.lib user32.lib gdi32.lib kernel32.lib shell32.lib ole32.lib d3dcompiler.lib"
 Invoke-VS "link /nologo /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /DEBUG /LARGEADDRESSAWARE /PDBALTPATH:ste-recomp.pdb /OUT:`"$Out\ste-recomp.exe`" $objs `"$Obj\ste_version.res`" $($libs -join ' ') `"$SdlLib`" $sys"
 $h = (Get-FileHash "$Out\ste-recomp.exe" -Algorithm SHA256).Hash
 Write-Host "built $Out\ste-recomp.exe  SHA-256 $h"

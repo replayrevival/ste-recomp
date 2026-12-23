@@ -17,6 +17,9 @@
  */
 
 #include "kernel.h"
+#include "kernel_des.h"
+#include "kernel_bignum.h"
+#include "nvnet.h"
 #include <string.h>
 
 /* SHA-1 / RC4 / HMAC below are portable software implementations, so the
@@ -353,13 +356,14 @@ BOOLEAN __stdcall xbox_XcVerifyPKCS1Signature(PVOID Hash, PVOID PublicKey, PVOID
 
 ULONG __stdcall xbox_XcModExp(PULONG Result, PULONG Base, PULONG Exponent, PULONG Modulus, ULONG ModulusLength)
 {
-    (void)Result;
-    (void)Base;
-    (void)Exponent;
-    (void)Modulus;
-    (void)ModulusLength;
-    xbox_log(XBOX_LOG_WARN, XBOX_LOG_CRYPTO, "XcModExp: stubbed");
-    return 0;
+    /* c467: real modular exponentiation in online mode (the System Link key exchange is Diffie-Hellman, ModulusLength = 24 dwords = 768 bits in the title's calls);
+     * ModulusLength counts 32-bit limbs, all four numbers are little-endian arrays of that many limbs. Offline default: the old stub (does nothing, returns 0). */
+    if (!xbox_NvnetEmuOn()) {
+        xbox_log(XBOX_LOG_WARN, XBOX_LOG_CRYPTO, "XcModExp: stubbed");
+        return 0;
+    }
+    if (!Result || !Base || !Exponent || !Modulus) return 0;
+    return (ULONG)bn_modexp((uint32_t *)Result, (const uint32_t *)Base, (const uint32_t *)Exponent, (const uint32_t *)Modulus, (unsigned)ModulusLength);
 }
 
 /* ============================================================================
@@ -368,39 +372,57 @@ ULONG __stdcall xbox_XcModExp(PULONG Result, PULONG Base, PULONG Exponent, PULON
  * Used for EEPROM and hard drive key derivation. Not needed for PC.
  * ============================================================================ */
 
+/* c467: real DES / 3DES, ONLY in online mode (nvnet emulation on): the secure LAN exchange of System Link needs them, the default offline run keeps the old no-ops (byte-identical).
+ * CipherSelect 0 = DES (8-byte key, 128-byte table), 1 = 3DES-EDE (24-byte key, 384-byte table); Operation 1 = encrypt, 0 = decrypt (assumed from the OpenSSL convention the XDK mirrors;
+ * the [XC] log shows the values the title really passes). CBC: the feedback vector (8 bytes) is updated in place. Tables are our own layout (kernel_des.h). */
 VOID __stdcall xbox_XcDESKeyParity(PUCHAR Key, ULONG KeyLength)
 {
-    (void)Key;
-    (void)KeyLength;
+    if (!xbox_NvnetEmuOn() || !Key) return;
+    des_set_odd_parity(Key, KeyLength);
 }
 
 VOID __stdcall xbox_XcKeyTable(ULONG CipherSelect, PVOID KeyTable, const UCHAR* Key)
 {
-    (void)CipherSelect;
-    (void)KeyTable;
-    (void)Key;
+    if (!xbox_NvnetEmuOn() || !KeyTable || !Key) return;
+    if (CipherSelect == 0) des_key_schedule((uint8_t *)KeyTable, Key);
+    else if (CipherSelect == 1) { uint8_t *t = (uint8_t *)KeyTable; des_key_schedule(t, Key); des_key_schedule(t + DES_TABLE_BYTES, Key + 8); des_key_schedule(t + 2 * DES_TABLE_BYTES, Key + 16); }
+    else xbox_log(XBOX_LOG_WARN, XBOX_LOG_CRYPTO, "XcKeyTable: unknown cipher %lu", (unsigned long)CipherSelect);
+}
+
+static void xc_block(ULONG cipher, uint8_t *out, const uint8_t *in, const uint8_t *table, int decrypt)
+{
+    if (cipher == 0) des_ecb_block(out, in, table, decrypt); else des3_ecb_block(out, in, table, decrypt);
 }
 
 VOID __stdcall xbox_XcBlockCrypt(ULONG CipherSelect, PVOID Output, PVOID Input, PVOID KeyTable, ULONG Operation)
 {
-    (void)CipherSelect;
-    (void)Output;
-    (void)Input;
-    (void)KeyTable;
-    (void)Operation;
+    uint8_t tmp[8];
+    if (!xbox_NvnetEmuOn() || !Output || !Input || !KeyTable || CipherSelect > 1) return;
+    xc_block(CipherSelect, tmp, (const uint8_t *)Input, (const uint8_t *)KeyTable, Operation == 0);
+    memcpy(Output, tmp, 8);
 }
 
 VOID __stdcall xbox_XcBlockCryptCBC(
     ULONG CipherSelect, ULONG OutputLength, PVOID Output, PVOID Input,
     PVOID KeyTable, ULONG Operation, PVOID FeedbackVector)
 {
-    (void)CipherSelect;
-    (void)OutputLength;
-    (void)Output;
-    (void)Input;
-    (void)KeyTable;
-    (void)Operation;
-    (void)FeedbackVector;
+    uint8_t *out = (uint8_t *)Output, *iv = (uint8_t *)FeedbackVector; const uint8_t *in = (const uint8_t *)Input; ULONG off; int i;
+    if (!xbox_NvnetEmuOn() || !Output || !Input || !KeyTable || !FeedbackVector || CipherSelect > 1) return;
+    for (off = 0; off + 8 <= OutputLength; off += 8) {
+        uint8_t blk[8], res[8], next_iv[8];
+        memcpy(blk, in + off, 8);
+        if (Operation != 0) {                                     /* encrypt */
+            for (i = 0; i < 8; i++) blk[i] ^= iv[i];
+            xc_block(CipherSelect, res, blk, (const uint8_t *)KeyTable, 0);
+            memcpy(iv, res, 8);
+        } else {                                                  /* decrypt */
+            memcpy(next_iv, blk, 8);
+            xc_block(CipherSelect, res, blk, (const uint8_t *)KeyTable, 1);
+            for (i = 0; i < 8; i++) res[i] ^= iv[i];
+            memcpy(iv, next_iv, 8);
+        }
+        memcpy(out + off, res, 8);
+    }
 }
 
 VOID __stdcall xbox_XcCryptService(ULONG Operation, PVOID Param)

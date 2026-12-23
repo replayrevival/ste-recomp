@@ -209,6 +209,9 @@ int ste_photo_update(float *p, int in_match, void *proj_host_ptr)
 {
     LARGE_INTEGER now; float dt = 1.0f / 60.0f; V3 R, U, F; float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0; unsigned btn = 0, keys = 0; int i;
     if (!P.init) init();
+#ifdef STE_WITH_ONLINE   /* c485: online sync probe is not part of 0.4.x */
+    if (in_match) { extern void nvsync_tick(void); nvsync_tick(); }   /* c471: research probe, off unless STE_SYNC_LOG / STE_SYNC_DUMP */
+#endif
     if (!P.enabled) return 0;
     if (!in_match) { if (P.active) deactivate("left the match"); P.req = 0; return 0; }
     g_wn++; scan_poll();

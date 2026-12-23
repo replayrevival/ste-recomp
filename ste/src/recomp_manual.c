@@ -105,7 +105,7 @@ static void wrap_00015512(void)
 }
 
 /* ======================================================================
- * XPP (USB / XID) host overrides -- the work directory candidate3, 2026-10-16
+ * XPP (USB / XID) host overrides -- mission-l6 candidate3, 2026-10-16
  *
  * The XDK XPP library drives the OHCI host controller at 0xFED00000 directly
  * (XInitDevices -> sub_002D85EA stores the base), which is zeroed memory here.
@@ -779,6 +779,21 @@ static void ste_tune_poll(void)
         b[0] = 0; p = strstr(fb, "query_scale="); if (p) { p += 12; { int n = 0; while (n < 30 && p[n] > 0x20) { b[n] = p[n]; n++; } b[n] = 0; } }
         if (b[0]) { g_qv_scale_live = (float)atof(b); if (g_qv_scale_live < 1.0f) g_qv_scale_live = 1.0f; if (g_qv_scale_live > ste_qv_max()) g_qv_scale_live = ste_qv_max(); }
         b[0] = 0; p = strstr(fb, "opt_off="); if (p) { extern volatile uint32_t g_ste_opt_off; p += 8; { int n = 0; while (n < 30 && p[n] > 0x20) { b[n] = p[n]; n++; } b[n] = 0; } if (b[0]) g_ste_opt_off = (uint32_t)strtoul(b, NULL, 16); }   /* c311: bit mask of optimisations switched back to the original code for A/B (nv2a_kelvin.c STE_OPT_*) */
+        {   /* c483: with STE_WATCH_CHEAT=1 also log the game's own cheat-flag words (cheatflags[1] 0x003F0E1C, [2] 0x003F0E20) whenever they change, so the test shows what the game itself sees */
+            static uint32_t l1 = 0xFFFFFFFFu, l2 = 0xFFFFFFFFu; static int w = -1;
+            if (w < 0) { const char *e = getenv("STE_WATCH_CHEAT"); w = (e && e[0] == '1'); }
+            if (w) { uint32_t c1 = G32(0x003F0E1Cu), c2 = G32(0x003F0E20u); if (c1 != l1 || c2 != l2) { l1 = c1; l2 = c2; fprintf(stderr, "[CHEATG] tick=%lu game cheatflags[1]=0x%08X [2]=0x%08X\n", (unsigned long)now, c1, c2); fflush(stderr); } }
+        }
+        {   /* c483: test hook for the in-match cheats: "cheat_red_p1=1" ... through the same entry the overlay uses (ste_cheat_live), applied when the value changes. Only reachable with STE_TUNE_FILE. */
+            static const char *const cn[5] = { "cheat_invulnerable_p1", "cheat_invulnerable_com", "cheat_super_damage_com", "cheat_red_p1", "cheat_red_com" };
+            static int cv[5] = { -1, -1, -1, -1, -1 }; int k;
+            for (k = 0; k < 5; ++k) {
+                char key[40]; int want; snprintf(key, sizeof key, "%s=", cn[k]);
+                p = strstr(fb, key); if (!p) continue;
+                want = p[strlen(key)] == '1';
+                if (want != cv[k]) { cv[k] = want; ste_cheat_live(cn[k], want); fprintf(stderr, "[TUNE] tick=%lu %s=%d\n", (unsigned long)now, cn[k], want); fflush(stderr); }
+            }
+        }
         p = strstr(fb, "cull_fields=");
         if (p) { unsigned o2[8]; int n2 = 0; p += 12; while (*p && *p > 0x20 && n2 < 8) { o2[n2++] = (unsigned)strtoul(p, (char **)&p, 16); if (*p == 0x2C) p++; }
             if (n2 != g_ste_cull_noffs || memcmp(o2, g_ste_cull_offs, sizeof(unsigned) * (size_t)n2)) { memcpy(g_ste_cull_offs, o2, sizeof(unsigned) * (size_t)n2); g_ste_cull_noffs = n2; fprintf(stderr, "[TUNE] tick=%lu cull_fields=%d first=+0x%X\n", (unsigned long)now, n2, n2 ? o2[0] : 0u); fflush(stderr); } }
@@ -1331,10 +1346,32 @@ static void qv_restore(unsigned idx)
     if (G32(tb + 0x60) != g_qv_s[idx].widened) return;   /* the game refilled the record meanwhile: keep the fresh values */
     G32(tb + 0x60) = g_qv_s[idx].d1; for (i = 0; i < 6; ++i) G32(tb + 0x64 + i * 4) = g_qv_s[idx].box[i];
 }
+/* c483: render-list census (STE_LISTCENSUS=1, logging only). The list object (ecx of sub_0013DF10) holds the entry count at +0x650 (sub_0013D320 refuses an append when it equals 0x200 = 512), the 8-byte entries from +0x658,
+ * and a second bounded list: count +0x48, capacity +0x4C, 12-byte entries from +0x50 (sub_0013D320 adds an entry there only while +0x48 < +0x4C). The census reads both counts at the ret of every query. Count == 512 means at least one append was refused. */
+static unsigned g_qv_self;
+static struct { unsigned long long calls, sum, caphit, subfull; unsigned max, submax, subcap; } g_lc[64];
+static void lc_after_query(void)
+{
+    static int on = -1; static unsigned long long total; unsigned self = g_qv_self, idx, n, sn, sc;
+    if (on < 0) { const char *e = getenv("STE_LISTCENSUS"); on = (e && e[0] == '1'); }
+    if (!on || self < 0x10000u || self > 0x07F00000u) return;
+    idx = G32(self + 0x10); if (idx >= 64u) return;
+    n = G32(self + 0x650); sn = G32(self + 0x48); sc = G32(self + 0x4C);
+    g_lc[idx].calls++; g_lc[idx].sum += n; if (n > g_lc[idx].max) g_lc[idx].max = n; if (n >= 0x200u) g_lc[idx].caphit++;
+    if (sn > g_lc[idx].submax) g_lc[idx].submax = sn; g_lc[idx].subcap = sc; if (sc && sn >= sc) g_lc[idx].subfull++;
+    if (++total % 600ull == 0) {
+        unsigned k; fprintf(stderr, "[LISTCEN] queries=%llu  qscale=%.2f\n", total, (double)g_qv_scale_cur);
+        for (k = 0; k < 64; ++k) if (g_lc[k].calls) {
+            fprintf(stderr, "[LISTCEN]  list %u calls %llu avg %.1f max %u caphit %llu (n=512)  sub max %u cap %u full %llu\n", k, g_lc[k].calls, (double)g_lc[k].sum / (double)g_lc[k].calls, g_lc[k].max, g_lc[k].caphit, g_lc[k].submax, g_lc[k].subcap, g_lc[k].subfull);
+        }
+        fflush(stderr);
+    }
+}
 int ste_hook_qvol_pre(void)
 {
     static float scale = -1.0f;
     unsigned self = g_ecx, idx, tb, i; union { uint32_t u; float f; } d0, d1, v[6]; float c, h;
+    g_qv_self = self;
     if (scale < 0.0f) { scale = ste_ini_float("query_scale", "STE_VIDEO_QUERY_SCALE", 1.5f); if (scale < 1.0f) scale = 1.0f; if (scale > ste_qv_max()) scale = ste_qv_max(); fprintf(stderr, "[QVOL] query_scale=%g (applies with draw_distance=unlimited)\n", scale); fflush(stderr); }
     {   /* c318: query guard + optional load governor (ste_pb_hook.c ste_qv_governor). query_scale is the MAXIMUM: while one frame's pushbuffer fills more than ~40% of the 2 MB ring (two frames are in flight and the
          * writer can overwrite what the render thread has not consumed yet) the scale is pulled down, and (query_scale_auto, default 1; 0 = off) also while the frame load exceeds query_budget_ms (default 14: render-thread busy time or game-thread CPU per frame, smoothed). It creeps back up when calm. */
@@ -1357,7 +1394,7 @@ int ste_hook_qvol_pre(void)
     if (!g_qv_n++) { fprintf(stderr, "[QVOL] first widened query: list %u far bound %.0f -> %.0f\n", idx, (double)(d1.f - (d1.f - d0.f) * (g_qv_scale_cur - 1.0f) / g_qv_scale_cur - d0.f), (double)(d1.f - d0.f)); fflush(stderr); }
     return 0;
 }
-int ste_hook_qvol_post(void) { qv_restore(g_qv_last); return 0; }
+int ste_hook_qvol_post(void) { qv_restore(g_qv_last); lc_after_query(); return 0; }
 
 /* c316: D3DDevice_Swap entry (guest 0x00222630, XbSymbolDatabase). The frame hook that drives the Kelvin pushbuffer replay used to be patched into the generated C by a script; it is a normal ste_hooks.toml hook now, so a build from the published recipe renders. */
 extern void ste_pb_frame_hook(void);

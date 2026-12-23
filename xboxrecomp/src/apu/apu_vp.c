@@ -32,6 +32,32 @@
 #define DPRINTF(fmt, ...) do { } while (0)
 #endif
 
+/* RECOMP_APU_SSL_ADVANCE=1: a stream voice passes through an empty segment
+ * list to the other one, and a list it has played is empty until the title
+ * writes it again.
+ *
+ * xemu leaves a stream voice whose next list is empty on that list for good,
+ * repeating its done notification every frame, and replays a finished list
+ * the title has not refilled yet. DirectSound (XDK 5849) refills the list
+ * that just finished and expects the voice to go on through an empty one:
+ * starved for a moment, it puts the next packet in the other list. Under
+ * xemu's rule that packet waited behind the empty list, was played after
+ * later segments or replayed, and DirectSound's lists stayed out of step
+ * with the voice for the rest of the stream. Burnout 3's attract-mode
+ * trailer then dropped 15-40 ms at every packet (every 0.8-1.5 s) from the
+ * first starved moment to the end of the movie. With this the stream misses
+ * one frame or a few and carries on. Off by default: one title so far. */
+static int s_ssl_advance = -1;
+
+static bool apu_ssl_advance(void)
+{
+    if (s_ssl_advance < 0) {
+        const char *e = getenv("RECOMP_APU_SSL_ADVANCE");
+        s_ssl_advance = e && *e && strcmp(e, "0");
+    }
+    return s_ssl_advance != 0;
+}
+
 /* ============================================================
  * Voice list register table
  * ============================================================ */
@@ -72,6 +98,7 @@ static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
 {
     assert(v < MCPX_HW_MAX_VOICES);
     memset(&d->vp.filters[v].svf, 0, sizeof(d->vp.filters[v].svf));
+    d->vp.filters[v].gain_valid = false;     /* a new voice starts at its level */
     hrtf_filter_clear_history(&d->vp.filters[v].hrtf);
     if (d->vp.filters[v].resampler) {
         src_reset(d->vp.filters[v].resampler);
@@ -115,13 +142,25 @@ static uint32_t voice_get_mask(MCPXAPUState *d, uint16_t voice_handle,
            ctz32(mask);
 }
 
+/* Atomic per field. The frame thread writes a voice's envelope phase and
+ * count while the title's methods (VOICE_OFF, PAUSE, RELEASE) arrive on its
+ * own thread and write other fields of the same words. A plain read-modify-
+ * write lost one of the two: a VOICE_OFF landing between the frame thread's
+ * read and write of PAR_STATE came back active, so the voice played its
+ * sample out before it went idle, and DirectSound's StopEx, which waits for
+ * the idle-voice trap, waited with it (Burnout 3: 79-929 ms, about once in
+ * 5000 stops, the game frozen meanwhile). */
 static void voice_set_mask(MCPXAPUState *d, uint16_t voice_handle,
                            hwaddr offset, uint32_t mask, uint32_t val)
 {
     hwaddr voice = d->regs[NV_PAPU_VPVADDR] + voice_handle * NV_PAVS_SIZE;
-    uint32_t v = ldl_le_phys(address_space_memory, voice + offset) & ~mask;
-    stl_le_phys(address_space_memory, voice + offset,
-                v | ((val << ctz32(mask)) & mask));
+    volatile LONG *p = (volatile LONG *)mcpx_apu_phys(voice + offset);
+    LONG old, upd;
+
+    do {
+        old = *p;
+        upd = (LONG)(((uint32_t)old & ~mask) | ((val << ctz32(mask)) & mask));
+    } while (InterlockedCompareExchange(p, upd, old) != old);
 }
 
 /* ============================================================
@@ -144,27 +183,34 @@ static void voice_off(MCPXAPUState *d, uint16_t v)
     set_notify_status(d, v, notifier, NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
 }
 
+/* Per voice, as in xemu. A title's VOICE_LOCK arrives on its own thread while
+ * the frame thread holds d->lock across every voice of a frame, so taking
+ * d->lock here made each lock wait out the whole frame. The title only has to
+ * wait while the voice processor is working on the voice it locks. */
+static void voice_spin_lock(MCPXAPUState *d, uint16_t v)
+{
+    while (InterlockedCompareExchange(&d->vp.voice_spin[v], 1, 0))
+        SwitchToThread();
+}
+
+static void voice_spin_unlock(MCPXAPUState *d, uint16_t v)
+{
+    InterlockedExchange(&d->vp.voice_spin[v], 0);
+}
+
 static void voice_lock(MCPXAPUState *d, uint16_t v, bool lock)
 {
     assert(v < MCPX_HW_MAX_VOICES);
-    qemu_mutex_lock(&d->lock);
-
-    uint64_t mask = 1ULL << (v % 64);
-    if (lock) {
-        d->vp.voice_locked[v / 64] |= mask;
-    } else {
-        d->vp.voice_locked[v / 64] &= ~mask;
-    }
-
+    voice_spin_lock(d, v);
+    d->vp.voice_locked[v] = lock;
+    voice_spin_unlock(d, v);
     qemu_cond_signal(&d->cond);
-    qemu_mutex_unlock(&d->lock);
 }
 
 static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
 {
     assert(v < MCPX_HW_MAX_VOICES);
-    uint64_t mask = 1ULL << (v % 64);
-    return (qatomic_read(&d->vp.voice_locked[v / 64]) & mask) != 0;
+    return d->vp.voice_locked[v] != 0;
 }
 
 /* ============================================================
@@ -1108,8 +1154,9 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
     size_t block_size;
 
     int adpcm_block_index = -1;
-    uint32_t adpcm_block[36 * 2 / 4];
-    int16_t adpcm_decoded[65 * 2];
+    /* Room for the largest block the MCPX accepts (see the check below). */
+    uint32_t adpcm_block[36 * ADPCM_MAX_BLOCKS / 4];
+    int16_t adpcm_decoded[65 * ADPCM_MAX_BLOCKS * 2];
 
     voice_set_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_STATE,
                    NV_PAVS_VOICE_PAR_STATE_NEW_VOICE, 0);
@@ -1131,6 +1178,24 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
         ssl_seg = d->vp.ssl[v].ssl_seg;
         page = d->vp.ssl[v].base[ssl_index] + ssl_seg;
         count = d->vp.ssl[v].count[ssl_index];
+
+        /* An empty list is passed through like a finished one when the
+         * other holds segments the title wrote since it was played
+         * (apu_ssl_advance; played lists are emptied below). */
+        if (count == 0 && persist && apu_ssl_advance()
+                && d->vp.ssl[v].count[ssl_index ^ 1] != 0) {
+            set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE + ssl_index,
+                              NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
+            ssl_index ^= 1;
+            ssl_seg = 0;
+            d->vp.ssl[v].ssl_index = ssl_index;
+            d->vp.ssl[v].ssl_seg = 0;
+            voice_set_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_OFFSET,
+                           NV_PAVS_VOICE_PAR_OFFSET_CBO, 0);
+            cbo = 0;
+            page = d->vp.ssl[v].base[ssl_index];
+            count = d->vp.ssl[v].count[ssl_index];
+        }
 
         if (count == 0) {
             voice_set_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_OFFSET,
@@ -1168,6 +1233,17 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
         (container_size_index == NV_PAVS_VOICE_CFG_FMT_CONTAINER_SIZE_ADPCM);
 
     if (adpcm) {
+        /* The block is 36 bytes per channel times the descriptor's 5-bit
+         * samples-per-block field, read into the fixed buffers above. A
+         * value past what they hold overran the stack. */
+        if (samples_per_block > ADPCM_MAX_BLOCKS) {
+            static int warned;
+            if (!warned++)
+                fprintf(stderr, "[APU] voice %u: ADPCM samples per block %u "
+                        "is above %d; voice skipped\n",
+                        v, samples_per_block, ADPCM_MAX_BLOCKS);
+            return -1;
+        }
         block_size = 36;
     } else {
         block_size = container_size;
@@ -1275,6 +1351,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                 /* Move to next segment */
             } else {
                 int next_index = (ssl_index + 1) % 2;
+                if (apu_ssl_advance())
+                    d->vp.ssl[v].count[ssl_index] = 0;
                 d->vp.ssl[v].ssl_index = next_index;
                 d->vp.ssl[v].ssl_seg = 0;
                 set_notify_status(d, v, MCPX_HW_NOTIFIER_SSLA_DONE + ssl_index,
@@ -1399,6 +1477,7 @@ static void voice_process(MCPXAPUState *d,
     bool stereo = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT,
                                  NV_PAVS_VOICE_CFG_FMT_STEREO) != 0;
     unsigned int channels = stereo ? 2 : 1;
+    unsigned int output_channels = channels;
     bool paused = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                  NV_PAVS_VOICE_PAR_STATE_PAUSED) != 0;
 
@@ -1550,13 +1629,20 @@ static void voice_process(MCPXAPUState *d,
         }
     }
 
-    /* HRTF processing for 3D voices */
-    if (v < MCPX_HW_MAX_3D_VOICES && g_config.audio.hrtf) {
+    /* HRTF processing for 3D voices. RECOMP_APU_HRTF=0 turns it off: it is
+     * on by default (xemu's), and so far checked on one title. */
+    static int hrtf_on = -1;
+    if (hrtf_on < 0) {
+        const char *e = getenv("RECOMP_APU_HRTF");
+        hrtf_on = !(e && e[0] == '0');
+    }
+    if (v < MCPX_HW_MAX_3D_VOICES && g_config.audio.hrtf && hrtf_on) {
         uint16_t hrtf_handle =
             (uint16_t)voice_get_mask(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
                                      NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE);
         if (hrtf_handle != HRTF_NULL_HANDLE) {
             hrtf_filter_process(&d->vp.filters[v].hrtf, samples, samples);
+            output_channels = 2;
         }
     }
 
@@ -1570,10 +1656,21 @@ static void voice_process(MCPXAPUState *d,
             hr = (float)(1 << d->vp.submix_headroom[bin[b]]);
         }
         g *= attenuate(vol[b]) / hr;
+        /* The volumes are target registers: the hardware moves the level
+         * toward them rather than jumping. Stepping to each frame's level
+         * every 32 samples turned a voice whose volume the title changes
+         * every frame (an engine that follows the revs) into a buzz at the
+         * frame rate. Ramp from the gain the last frame ended on. */
+        MCPXAPUVoiceFilter *f = &d->vp.filters[v];
+        float g0 = f->gain_valid ? f->gain_prev[b] : g;
+        float step = (g - g0) / NUM_SAMPLES_PER_FRAME;
+        f->gain_prev[b] = g;
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-            mixbins[bin[b]][i] += g * samples[i][b % channels];
+            mixbins[bin[b]][i] +=
+                (g0 + step * (i + 1)) * samples[i][b % output_channels];
         }
     }
+    d->vp.filters[v].gain_valid = true;
 
     /* VP monitor mix */
     if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
@@ -1633,6 +1730,11 @@ static void vp_trace_positions(MCPXAPUState *d)
 void mcpx_apu_vp_frame(MCPXAPUState *d,
                         float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
 {
+    /* Idle voices found by the walk: the first in walk order, and the first
+     * after the voice trapped last time. */
+    uint16_t first_idle = 0xFFFF, next_idle = 0xFFFF;
+    bool past_last = d->vp.idle_trap_last == 0xFFFF;
+
     memset(d->vp.sample_buf, 0, sizeof(d->vp.sample_buf));
 
     for (int list = 0; list < 3; list++) {
@@ -1655,18 +1757,38 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
 
             if (!voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                 NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)) {
-                /* One trap at a time: once the front end is trapped, a second
-                 * idle voice in the same frame would overwrite FEDECPARAM
-                 * before the ISR has read the first. The rest trap on later
-                 * frames, after the ISR has resumed the front end. */
-                if ((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
-                        != NV_PAPU_FECTL_FEMETHMODE_TRAPPED)
-                    fe_method(d, SE2FE_IDLE_VOICE, v);
+                if (first_idle == 0xFFFF)
+                    first_idle = v;
+                if (past_last && next_idle == 0xFFFF)
+                    next_idle = v;
             } else {
                 /* Process voice directly (single-threaded) */
+                voice_spin_lock(d, v);
                 voice_process(d, mixbins, d->vp.sample_buf, v, list);
+                voice_spin_unlock(d, v);
             }
+            if (v == d->vp.idle_trap_last)
+                past_last = true;
             d->regs[current] = d->regs[next];
+        }
+    }
+
+    /* One trap at a time: a second idle voice in the same frame would
+     * overwrite FEDECPARAM before the ISR has read the first; the rest trap
+     * on later frames, once the ISR has resumed the front end. Each frame
+     * takes the next idle voice after the one trapped last, wrapping round.
+     * Starting from the list head every frame starved the voices behind one
+     * the title leaves listed: DirectSound frees a multi-voice stream only on
+     * its last voice's notice and ignores the others, and MechAssault spun
+     * for ever stopping its menu music (voice 0xF2 trapped every frame, 0xF4
+     * never). */
+    {
+        uint16_t pick = next_idle != 0xFFFF ? next_idle : first_idle;
+        if (pick != 0xFFFF
+                && (d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
+                       != NV_PAPU_FECTL_FEMETHMODE_TRAPPED) {
+            fe_method(d, SE2FE_IDLE_VOICE, pick);
+            d->vp.idle_trap_last = pick;
         }
     }
 
@@ -1733,7 +1855,8 @@ void mcpx_apu_vp_reset(MCPXAPUState *d)
     memset(d->vp.ssl, 0, sizeof(d->vp.ssl));
     memset(d->vp.hrtf_submix, 0, sizeof(d->vp.hrtf_submix));
     memset(d->vp.submix_headroom, 0, sizeof(d->vp.submix_headroom));
-    memset(d->vp.voice_locked, 0, sizeof(d->vp.voice_locked));
+    memset((void *)d->vp.voice_locked, 0, sizeof(d->vp.voice_locked));
+    d->vp.idle_trap_last = 0xFFFF;
     for (int v = 0; v < MCPX_HW_MAX_VOICES; v++) {
         hrtf_filter_init(&d->vp.filters[v].hrtf);
     }

@@ -8,7 +8,7 @@ source in this repository.
 
 | Component | Where | Licence | Notes |
 |---|---|---|---|
-| xboxrecomp (sp00nznet) v0.14.0, commit `eb0aa1d` | `xboxrecomp/` (modified) | MIT | runtime libraries, generator, tests; copyright (c) 2026 sp00nz and contributors (`xboxrecomp/CONTRIBUTORS.md`); text below |
+| xboxrecomp (sp00nznet) v0.18.0, commit `37b61d5` | `xboxrecomp/` (modified) | MIT | runtime libraries, generator, tests; copyright (c) 2026 sp00nz and contributors (`xboxrecomp/CONTRIBUTORS.md`); text below |
 | xemu MCPX APU code (espes, Jannik Vogel, Matt Borgerson) | `xboxrecomp/src/apu/apu_*.c|h`, `fpconv.h`, `src/nv2a/nv2a_regs.h` | LGPL-2.1-or-later | listed file by file in `xboxrecomp/NOTICE`; text `xboxrecomp/LICENSES/LGPL-2.1.txt` |
 | MCPX DSP56300 interpreter (xemu, from Hatari / ARAnyM) | `xboxrecomp/src/apu/dsp/` | GPL-2.0-or-later | files keep their notices; text `xboxrecomp/LICENSES/GPL-2.0.txt` |
 | NV2A register-combiner port of xemu's generator | `xboxrecomp/src/d3d/d3d8_nv2a_psh.c|h` | GPL-2.0-or-later | as above |

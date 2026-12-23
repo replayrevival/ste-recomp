@@ -17,6 +17,7 @@ set(KERNEL_SOURCES
     kernel_thread.c
     kernel_sync.c
     kernel_hal.c
+    kernel_guest_cpu.c
     kernel_xbox.c
     kernel_ob.c
     kernel_io.c
@@ -25,16 +26,31 @@ set(KERNEL_SOURCES
     kernel_bridge.c
     xbox_memory_layout.c
     nvnet.c
+    nvnet_udp.c
+    kernel_des.c
+    kernel_bignum.c
     guest_vmem.c
     icall_feedback.c
     recomp_trace.c
+    recomp_diff.c
     nv2a_pb_scan.c
     nv2a_pb_exec.c
+    nv2a_flip_hold.c
     nv2a_vsh_interp.c
     nv2a_combiner.c
 )
 
+# Online session tunnel (host/join over a relay), its session recipe/sync and the vendored Monocypher: OFF for the 0.4.x releases (not shipped before 0.6).
+# The online tunnel sources are not part of this source tree (planned for a later release).
+option(STE_WITH_ONLINE "compile the online tunnel (nvtunnel/nvsession/nvsync/monocypher)" OFF)
+if(STE_WITH_ONLINE)
+    list(APPEND KERNEL_SOURCES nvtunnel.c nvsync.c nvsession.c nvtunnel_proto.c monocypher.c)
+endif()
+
 add_library(xbox_kernel STATIC ${KERNEL_SOURCES})
+if(STE_WITH_ONLINE)
+    target_compile_definitions(xbox_kernel PUBLIC STE_WITH_ONLINE=1)
+endif()
 
 # See src/platform/CMakeLists.txt: resolve src/ relative to this file, not via
 # CMAKE_SOURCE_DIR, which is the consuming project's root under add_subdirectory().
@@ -48,7 +64,7 @@ target_include_directories(xbox_kernel PUBLIC
 if(WIN32)
     # platform is an INTERFACE target on Windows: it contributes the src/
     # include path that "platform/xbox_winnt.h" resolves against.
-    target_link_libraries(xbox_kernel PUBLIC platform kernel32 bcrypt)
+    target_link_libraries(xbox_kernel PUBLIC platform kernel32 bcrypt ws2_32)
 else()
     # Linux: platform layer (POSIX host primitives) + OpenSSL for crypto.
     find_package(OpenSSL REQUIRED)

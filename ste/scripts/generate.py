@@ -22,7 +22,7 @@ GEN_IN = os.path.join(ROOT, 'ste', 'gen')
 def make_loud_stubs(gen):
     p = os.path.join(gen, 'recomp_stubs_unresolved.c')
     s = open(p, encoding='utf-8', errors='surrogateescape', newline='').read()
-    stub = re.compile(r'(?m)^void (sub_([0-9A-F]{8}))\(void\) \{ g_esp \+= (\d+); /\* (0x[0-9A-F]+: [^*]*)\*/ \}')
+    stub = re.compile(r'(?m)^void (sub_([0-9A-F]{8}))\(void\) \{ (?:RECOMP_STUB_HIT\(0x[0-9A-F]+u\); )?g_esp \+= (\d+); /\* (0x[0-9A-F]+: [^*]*)\*/ \}')
     found = stub.findall(s)
     if not found:
         sys.exit('no unresolved-call stubs found in ' + p)

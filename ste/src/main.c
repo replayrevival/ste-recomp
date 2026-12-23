@@ -539,6 +539,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
     /* Step 2: Initialize Xbox memory layout */
     printf("Initializing Xbox memory layout...\n");
+#ifdef STE_WITH_ONLINE   /* c485: the online tunnel is not part of 0.4.x */
+    { extern void nvtun_register_transport(void); nvtun_register_transport(); }   /* c481: the online tunnel is a NIC transport; register before the NIC model starts */
+#endif
     if (!xbox_MemoryLayoutInit(xbe_data, xbe_size)) {
         MessageBoxA(NULL, "Failed to initialize Xbox memory layout.\n"
                     "The required virtual address range may be unavailable.",
