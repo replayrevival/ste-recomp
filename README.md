@@ -52,6 +52,7 @@
 - Your own **Xbox copy of Godzilla: Save the Earth** (a backup of your disc, as an .iso, or the files in a folder).
 - **Windows 10 or 11**, 64-bit.
 - A graphics card that supports **DirectX 11**.
+- About **6 GB of free disk space**: on the first run the game writes about 5.3 GB of save-disk images into its saves folder.
 - A controller is recommended. The keyboard works too.
 
 ## What's new in v0.4.4
