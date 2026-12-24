@@ -9,7 +9,7 @@ param(
   [string]$Out = "build",
   [string]$Sdl3Src = "",
   [string]$Version = "0.4.5",
-  [int]$BuildNumber = 498,             # printed by --version and stored in the version resource (STE_CANDIDATE_ID)
+  [int]$BuildNumber = 499,             # printed by --version and stored in the version resource (STE_CANDIDATE_ID)
   [string]$Python = "python",
   [string]$CMakeGenerator = "",         # default: chosen from the Visual Studio version that is used
   [string]$Vcvars = "",

@@ -1398,6 +1398,50 @@ int ste_hook_qvol_post(void) { qv_restore(g_qv_last); lc_after_query(); return 0
 
 /* c316: D3DDevice_Swap entry (guest 0x00222630, XbSymbolDatabase). The frame hook that drives the Kelvin pushbuffer replay used to be patched into the generated C by a script; it is a normal ste_hooks.toml hook now, so a build from the published recipe renders. */
 extern void ste_pb_frame_hook(void);
+static int ste_skip_mode(void)   /* [video] skip_intros: 0 off, 1 logos, 2 logos_intro (env STE_VIDEO_SKIP_INTROS wins) */
+{
+    static int mode = -1;
+    if (mode < 0) {
+        char b[32] = ""; const char *e = getenv("STE_VIDEO_SKIP_INTROS"), *iv = getenv("STE_VIDEO_INI");
+        if (e && *e) strncpy(b, e, sizeof b - 1);
+        else if (iv && *iv) GetPrivateProfileStringA("video", "skip_intros", "off", b, sizeof b, iv);
+        mode = !_stricmp(b, "logos") ? 1 : !_stricmp(b, "logos_intro") ? 2 : 0;
+        fprintf(stderr, "[MOVIE] skip_intros=%s\n", mode == 2 ? "logos_intro" : mode == 1 ? "logos" : "off"); fflush(stderr);
+    }
+    return mode;
+}
+/* c499 skip intros, still screens: the 50th anniversary logo and the trademark screen are not movies; the attract-mode script (ShellData\AttractMode, inside
+ * AttractMode.bdl) draws them and holds each for 5 s. Before hook on sub_00032630, the check every loaded script goes through (ecx = buffer, edx = size): a few
+ * numbers are changed in the loaded copy (no file is written). "elapsed > 5" -> 0, and the two "Screen == N" tests that show those pictures -> 99, so the screens
+ * stay black and advance at once; the storage check and the wait for the control room are unchanged. Every number is checked first; another script is left alone. */
+int ste_hook_script_check(void)
+{
+    static const struct { uint32_t at; float from, to; } K[3] = { { 0x17C1u, 5.0f, 0.0f }, { 0x2380u, 23.0f, 99.0f }, { 0x23B0u, 33.0f, 99.0f } };
+    uint8_t *q; uint32_t size; int i;
+    const char *bf = getenv("STE_TEST_BOOT_FIGHT"); int fight = bf && *bf == '1';   /* test only, environment only: boot straight into an AI fight */
+    if ((!ste_skip_mode() && !fight) || !g_ecx || g_edx < 17020u) return 0;
+    q = (uint8_t *)GPTR(g_ecx);
+    if (memcmp(q, "Compiled PPTokenStream version 1.03.", 36)) return 0;
+    memcpy(&size, q + 0x28, 4);
+    if (size != 17020u) return 0;
+    for (i = 0; i < 3; i++) if (q[K[i].at] != 0x27 || memcmp(q + K[i].at + 1, &K[i].from, 4)) return 0;
+    if (ste_skip_mode()) {
+        for (i = 0; i < 3; i++) memcpy(q + K[i].at + 1, &K[i].to, 4);
+        {   /* after the storage check go straight to the opening video (30) or, for logos_intro, the title screen (22): the logo screens 24/26/25 are empty */
+            const float first = 24.0f, next = ste_skip_mode() == 2 ? 22.0f : 30.0f;
+            if (q[0x1B71u] == 0x27 && !memcmp(q + 0x1B72u, &first, 4)) memcpy(q + 0x1B72u, &next, 4);
+        }
+        fprintf(stderr, "[MOVIE] still screens off\n"); fflush(stderr);
+    }
+    if (fight) {   /* the script's own developer switch: the default of debugSetting("shell","bSkipAttractMovies",0), twice, 0 -> 1 */
+        static const uint32_t D[2] = { 0x8B6u, 0x99Cu }; const float zero = 0.0f, one = 1.0f;
+        if (q[D[0]] == 0x27 && q[D[1]] == 0x27 && !memcmp(q + D[0] + 1, &zero, 4) && !memcmp(q + D[1] + 1, &zero, 4)) {
+            memcpy(q + D[0] + 1, &one, 4); memcpy(q + D[1] + 1, &one, 4);
+            fprintf(stderr, "[TEST] boot fight: attract movies switch on\n"); fflush(stderr);
+        }
+    }
+    return 0;
+}
 int ste_hook_swap(void) { ste_pb_frame_hook(); return 0; }
 
 /* ---- 0.3.1 photo mode hooks (generator hooks in ste/gen/ste_hooks.toml; logic in ste_photo.c, docs\formats\photo_mode.md) ---------------------------------------------------- */
@@ -1412,14 +1456,7 @@ int ste_hook_photo_noupdate(void) { if (ste_photo_active()) G32(g_esp + 4) = 0u;
 /* 0.4.5 skip intros: before hook on the play-movie routine sub_00079660 (name = [esp+4]). Only the three logo movies and, for logos_intro, the opening cinematic; nothing else is ever touched. Off = the hook changes nothing. */
 int ste_hook_skip_movie(void)
 {
-    static int mode = -1; char nm[16]; uint32_t a; int i;
-    if (mode < 0) {
-        char b[32] = ""; const char *e = getenv("STE_VIDEO_SKIP_INTROS"), *iv = getenv("STE_VIDEO_INI");
-        if (e && *e) { strncpy(b, e, sizeof b - 1); }
-        else if (iv && *iv) GetPrivateProfileStringA("video", "skip_intros", "off", b, sizeof b, iv);
-        mode = !_stricmp(b, "logos") ? 1 : !_stricmp(b, "logos_intro") ? 2 : 0;
-        fprintf(stderr, "[MOVIE] skip_intros=%s\n", mode == 2 ? "logos_intro" : mode == 1 ? "logos" : "off"); fflush(stderr);
-    }
+    char nm[16]; uint32_t a; int i, mode = ste_skip_mode();
     a = G32(g_esp + 4);
     if (!mode || !a) return 0;
     for (i = 0; i < 15; i++) { nm[i] = *(const char *)GPTR(a + i); if (!nm[i]) break; }

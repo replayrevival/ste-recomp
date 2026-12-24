@@ -183,3 +183,9 @@ mode = "before"
 addr = 0x00079660
 fn   = "ste_hook_skip_movie"
 mode = "before"
+
+# c499 skip intros: sub_00032630 validates a loaded compiled script (ecx = buffer, edx = size) before it is read; the hook changes a few numbers in the attract-mode script.
+[[hook]]
+addr = 0x00032630
+fn   = "ste_hook_script_check"
+mode = "before"

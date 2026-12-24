@@ -227,7 +227,7 @@ New keys in `ste_video.ini` `[video]`. All are off by default, and off is the or
 | `aa` | `off` \| `smaa` (SMAA 1x on the presented picture; MSAA is not implemented) | `STE_VIDEO_AA` | Now | `aa` |
 | `cas` | `0` \| 0.01..1 (contrast adaptive sharpening, applied after `aa`) | `STE_VIDEO_CAS` | Now | `cas` |
 | `show_fps` | `0` \| `1` (game frames per second, top left) | `STE_VIDEO_SHOW_FPS` | Now | `show_fps` |
-| `skip_intros` | `off` \| `logos` \| `logos_intro` (the three logo movies, or those and the opening cinematic; legal screens, title and attract movies always play) | `STE_VIDEO_SKIP_INTROS` | AfterRestart | `skip_intros` |
+| `skip_intros` | `off` \| `logos` \| `logos_intro` (the logo movies, the 50th anniversary logo and the trademark screen, or those and the opening cinematic; the loading text screen, title and attract movies always play) | `STE_VIDEO_SKIP_INTROS` | AfterRestart | `skip_intros` |
 
-Log lines: `[MOVIE] skip_intros=<mode>` at the first movie and `[MOVIE] skipped <name>`.
+Log lines: `[MOVIE] skip_intros=<mode>` at the first movie and `[MOVIE] skipped <name>`, `[MOVIE] still screens off`.
 Photo mode now freezes the fight (it kept running in 0.4.4).
