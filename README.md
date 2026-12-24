@@ -55,6 +55,22 @@
 - About **6 GB of free disk space**: on the first run the game writes about 5.3 GB of save-disk images into its saves folder.
 - A controller is recommended. The keyboard works too.
 
+## What's new in v0.4.5
+
+**Game**
+
+- **Photo mode now freezes the fight** (fixes the known issue of 0.4.4 and 0.4.4.1).
+- New, off unless you or a preset switch them on: **SMAA anti-aliasing**, **sharpening**, an **FPS counter** and **Skip intros** (logo movies, or logos and the opening video).
+
+**Launcher**
+
+- Presets: Original, Enhanced, Remastered, Ultra and Low-end. **New installs start on Enhanced.** Presets change video settings only, never unlocks or cheats.
+- Video settings are now three pages: Display, Graphics and Interface.
+
+**Known issues:** as in 0.4.4 below, except photo mode.
+
+**Credits:** SMAA by Jimenez, Echevarria, Masia, Navarro and Gutierrez (MIT); sharpening from AMD FidelityFX CAS (MIT). Full credits: [CREDITS.md](https://github.com/replayrevival/ste-recomp/blob/main/CREDITS.md).
+
 ## What's new in v0.4.4
 
 **Game**
