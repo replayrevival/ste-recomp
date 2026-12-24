@@ -172,3 +172,14 @@ pop  = 4
 addr = 0x00086F70
 fn   = "ste_hook_photo_dt0"
 mode = "before"
+
+# 0.4.5 photo mode freeze in fights: the fight loop sub_000B3A50 calls sub_000B3630(update=[esp+4], draw=[esp+8]); World_Update / Game::Update above run in the menus only.
+[[hook]]
+addr = 0x000B3630
+fn   = "ste_hook_photo_noupdate"
+mode = "before"
+# 0.4.5 skip intros: sub_00079660 plays a movie by name ([esp+4]); with no name it plays nothing. [video] skip_intros = off (default) | logos | logos_intro.
+[[hook]]
+addr = 0x00079660
+fn   = "ste_hook_skip_movie"
+mode = "before"

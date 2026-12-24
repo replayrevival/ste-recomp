@@ -20,6 +20,11 @@ extern void recomp_exit_hook_run(const char *why);
 extern void ste_cursor_force_visible(int on);
 
 extern void ste_audio_set_master_volume(int percent);
+extern void ste_postfx_read_ini(const char *ini);   /* c487: ste_postfx.c */
+extern void ste_postfx_set_show_fps(const char *value);
+extern void ste_postfx_set_cas(const char *value);
+extern void ste_postfx_set_aa(const char *value);
+extern void ste_postfx_frame(void *device, void *rtv, int w, int h);
 extern int ste_overlay_poll(int *why, int *port);
 extern int ste_sdl_slot_open(int slot);
 extern const char *ste_sdl_slot_guid(int slot);
@@ -114,6 +119,10 @@ static int cb_apply(void *u, const char *key, const char *value)
     (void)u;
     fprintf(stderr, "[OVERLAY] setting %s = '%s'\n", key, value); fflush(stderr);
     if (ends_with(key, "master_volume")) { int v = value[0] ? atoi(value) : 100; if (v < 0) v = 0; if (v > 100) v = 100; ste_audio_set_master_volume(v); return STE_APPLIED_NOW; }
+    if (!strcmp(key, "video.aa")) { ste_postfx_set_aa(value); return STE_APPLIED_NOW; }
+    if (!strcmp(key, "video.cas")) { ste_postfx_set_cas(value); return STE_APPLIED_NOW; }
+    if (!strcmp(key, "video.skip_intros")) return STE_APPLIED_AFTER_RESTART;   /* 0.4.5: read once at the first movie */
+    if (ends_with(key, "show_fps")) { ste_postfx_set_show_fps(value); return STE_APPLIED_NOW; }
     if (ends_with(key, "hide_cursor")) { g_cursor_mode = !strcmp(value, "always") ? 1 : !strcmp(value, "never") ? 2 : 0; return STE_APPLIED_NOW; }
     if (!strcmp(key, "camera.open_photo_mode")) { extern void ste_photo_request(int on); ste_photo_request(value[0] && strcmp(value, "0") && strcmp(value, "off")); return STE_APPLIED_NOW; }   /* 0.3.1: the overlay's "Photo mode" entry */
     if (!strcmp(key, "camera.photo_mode")) return STE_APPLIED_AFTER_RESTART;                               /* [camera] photo_mode on/off in the ini */
@@ -295,7 +304,8 @@ static void shot_tick(void *dev, void *rtv)
 void ste_overlay_frame(void *device, void *rtv, int w, int h)
 {
     static int ini_done, tried; ULONGLONG t; int why = 0, port = 0;
-    if (!ini_done) { ini_done = 1; read_ini_defaults(); }
+    if (!ini_done) { ini_done = 1; read_ini_defaults(); ste_postfx_read_ini(getenv("STE_VIDEO_INI")); }
+    ste_postfx_frame(device, rtv, w, h);
     cursor_tick(g_visible != 0);
     if (g_failed || !device || !rtv) return;
     if (!g_ov) {

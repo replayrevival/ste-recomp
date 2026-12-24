@@ -218,3 +218,16 @@ Default when the key is absent: `auto`. The launcher's choice of word "xbox_orig
 
 ## 12. disc_image (0.2)
 - `capabilities.json` now lists `"disc_image"`: `ste-recomp.exe --game <file.iso|.xiso>` (or STE_GAME_PATH, or the ini game path) mounts an Xbox disc image READ-ONLY, no extraction. XDVDFS partition tried at 0, 0x18300000, 0x0FD90000, 0x02090000 (plain extract-xiso images and redump-style images with a video partition in front). Success log `[CONFIG] game=disc image <path> (mounted read-only, <source>, default.xbe N bytes)`; exit code 3 with a message when the file is not an XDVDFS image or has no default.xbe. default.xbe is the same file in either layout, so its hash does not depend on the image layout. Patch mods need a folder (not applied from an image). Test images (not in any repo): F:\iso_test\ste_plain.iso, F:\iso_test\ste_redump_style.iso (built from the extracted tree, the second with 0x18300000 zero bytes in front).
+
+## 0.4.5 additions (c498)
+New keys in `ste_video.ini` `[video]`. All are off by default, and off is the original behaviour.
+
+| Key | Values (default first) | Env override | Overlay apply | capability |
+|---|---|---|---|---|
+| `aa` | `off` \| `smaa` (SMAA 1x on the presented picture; MSAA is not implemented) | `STE_VIDEO_AA` | Now | `aa` |
+| `cas` | `0` \| 0.01..1 (contrast adaptive sharpening, applied after `aa`) | `STE_VIDEO_CAS` | Now | `cas` |
+| `show_fps` | `0` \| `1` (game frames per second, top left) | `STE_VIDEO_SHOW_FPS` | Now | `show_fps` |
+| `skip_intros` | `off` \| `logos` \| `logos_intro` (the three logo movies, or those and the opening cinematic; legal screens, title and attract movies always play) | `STE_VIDEO_SKIP_INTROS` | AfterRestart | `skip_intros` |
+
+Log lines: `[MOVIE] skip_intros=<mode>` at the first movie and `[MOVIE] skipped <name>`.
+Photo mode now freezes the fight (it kept running in 0.4.4).

@@ -1407,6 +1407,28 @@ extern int ste_photo_active(void);
 int ste_hook_photo_freeze(void) { return ste_photo_active(); }
 /* Game::Update(dt) sub_00086F70, before hook: dt = 0 while photo mode is open (whatever the return hooks do not skip - effects, UI animation - then stands still as well). */
 int ste_hook_photo_dt0(void) { if (ste_photo_active()) G32(g_esp + 4) = 0u; return 0; }
+/* 0.4.5: before hook on the fight step sub_000B3630(update, draw): no update pass while photo mode is open, drawing carries on. */
+int ste_hook_photo_noupdate(void) { if (ste_photo_active()) G32(g_esp + 4) = 0u; return 0; }
+/* 0.4.5 skip intros: before hook on the play-movie routine sub_00079660 (name = [esp+4]). Only the three logo movies and, for logos_intro, the opening cinematic; nothing else is ever touched. Off = the hook changes nothing. */
+int ste_hook_skip_movie(void)
+{
+    static int mode = -1; char nm[16]; uint32_t a; int i;
+    if (mode < 0) {
+        char b[32] = ""; const char *e = getenv("STE_VIDEO_SKIP_INTROS"), *iv = getenv("STE_VIDEO_INI");
+        if (e && *e) { strncpy(b, e, sizeof b - 1); }
+        else if (iv && *iv) GetPrivateProfileStringA("video", "skip_intros", "off", b, sizeof b, iv);
+        mode = !_stricmp(b, "logos") ? 1 : !_stricmp(b, "logos_intro") ? 2 : 0;
+        fprintf(stderr, "[MOVIE] skip_intros=%s\n", mode == 2 ? "logos_intro" : mode == 1 ? "logos" : "off"); fflush(stderr);
+    }
+    a = G32(g_esp + 4);
+    if (!mode || !a) return 0;
+    for (i = 0; i < 15; i++) { nm[i] = *(const char *)GPTR(a + i); if (!nm[i]) break; }
+    nm[i] = 0;
+    if (!_stricmp(nm, "pipeworks") || !_stricmp(nm, "atari") || !_stricmp(nm, "dolby") || (mode == 2 && !_stricmp(nm, "intro"))) {
+        G32(g_esp + 4) = 0u; fprintf(stderr, "[MOVIE] skipped %s\n", nm); fflush(stderr);
+    }
+    return 0;
+}
 /* the fight camera manager sub_001E9E60 just before sub_0001FA30(camera, p): esp -> p (12 floats, D3D view layout), ecx = the camera object. The shared HUD/room camera 0x425EB0 passes through. */
 int ste_hook_photo_cam(void)
 {

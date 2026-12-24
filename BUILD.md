@@ -25,7 +25,7 @@ cd ste-recomp
 .\ste\scripts\build.ps1 -Xbe "D:\path\to\extracted\default.xbe"
 ```
 Useful options: `-Out <dir>` (default `build`; the script refuses to overwrite an existing `gen` or `ste-recomp.exe`),
-`-Sdl3Src <dir>`, `-Version 0.4.4`, `-BuildNumber 485`, `-Python <python.exe>`, `-Vcvars <vcvars64.bat>`,
+`-Sdl3Src <dir>`, `-Version 0.4.5`, `-BuildNumber 498`, `-Python <python.exe>`, `-Vcvars <vcvars64.bat>`,
 `-SkipGenerate` (reuse `<Out>\gen` after a failed compile).
 
 Steps and where they write (all under `build\`):
@@ -43,7 +43,7 @@ Steps and where they write (all under `build\`):
 
 ## Check that it worked
 ```
-build\ste-recomp.exe --version          # ste-recomp 0.4.4 (STE_CANDIDATE_ID=485;)
+build\ste-recomp.exe --version          # ste-recomp 0.4.5 (STE_CANDIDATE_ID=498;)
 build\ste-recomp.exe --game "D:\path\to\extracted"
 .\ste\tests\smoke.ps1 -Exe build\ste-recomp.exe -Game "D:\path\to\extracted" -Seconds 60   # PASS = stayed alive, no [CRASH] / [ICALL FAIL] / [STUB HIT]
 ```
@@ -55,7 +55,7 @@ The window opens and the game boots. Settings come from the optional ini files; 
 The generator is deterministic: the same XBE and the same inputs give the same C, byte for byte.
 `ste/gen/expected_generated.sha256` lists the SHA-256 of every generated file for the supported XBE;
 `ste\scripts\build.ps1` compares them after generation and prints a warning for any difference.
-The published 0.4.4 binary is build 485; a different compiler version gives different machine
+The published 0.4.5 binary is build 498; a different compiler version gives different machine
 code, so the executable itself is not expected to be bit-identical.
 
 ## Layout of the inputs (all hand-written, no game data)

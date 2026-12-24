@@ -1022,8 +1022,10 @@ static void ste_cam_probe(void)
     for (i = 0; i < 4; ++i) { union { uint32_t u; float f; } a, e0, e1, fv; a.u = rd(cams[i] + 0x148); e0.u = rd(cams[i] + 0x130); e1.u = rd(cams[i] + 0x134); fv.u = rd(cams[i] + 0x144);
         fprintf(stderr, " | %05X asp=%.4f ext=%.4f/%.4f fov=%.4f", cams[i] & 0xFFFFF, a.f, e0.f, e1.f, fv.f); }
     fprintf(stderr, "\n"); fflush(stderr);
-}void ste_pb_frame_hook(void)
+}volatile unsigned ste_swap_count;   /* c489: game frames (D3DDevice_Swap), read by the FPS counter in ste_postfx.c */
+void ste_pb_frame_hook(void)
 {
+    ste_swap_count++;
     {   /* c375: [BOOT] first frames */
         extern void ste_boot(const char *); static unsigned bn; bn++;
         if (bn == 1) ste_boot("first game frame (D3DDevice_Swap)"); else if (bn == 30) ste_boot("frame 30"); else if (bn == 120) ste_boot("frame 120"); else if (bn == 600) ste_boot("frame 600");
