@@ -55,6 +55,16 @@
 - About **6 GB of free disk space**: on the first run the game writes about 5.3 GB of save-disk images into its saves folder.
 - A controller is recommended. The keyboard works too.
 
+## What's new in v0.4.6
+
+- **The HUD keeps its original shape** at every window size, from 5:4 to 32:9. Wide screens show more of the scene. Windows narrower than 4:3 now get black bars above and below, so nothing falls off the right side.
+- **Health bars no longer spill past their frame** (Enhanced, Remastered and Ultra; Original draws them as the console did).
+- New video setting to switch off **camera shake**. It is on by default, as in the original game.
+- Starting the game without the launcher now shows a short message and offers to open the launcher.
+- A newer runtime base (xboxrecomp v0.19.0 plus our patches).
+
+**Known issues:** as in 0.4.4 below, except photo mode.
+
 ## What's new in v0.4.5
 
 **Game**

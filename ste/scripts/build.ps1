@@ -8,8 +8,8 @@ param(
   [Parameter(Mandatory=$true)][string]$Xbe,
   [string]$Out = "build",
   [string]$Sdl3Src = "",
-  [string]$Version = "0.4.5",
-  [int]$BuildNumber = 499,             # printed by --version and stored in the version resource (STE_CANDIDATE_ID)
+  [string]$Version = "0.4.6",
+  [int]$BuildNumber = 520,             # printed by --version and stored in the version resource (STE_CANDIDATE_ID)
   [string]$Python = "python",
   [string]$CMakeGenerator = "",         # default: chosen from the Visual Studio version that is used
   [string]$Vcvars = "",
@@ -103,7 +103,7 @@ Write-Host "== compiling"
 $X = "$Root\xboxrecomp"; $Src = "$Root\ste\src"
 $Inc = @("$Gen\generated", "$X\templates\runtime", "$X\include", "$X\include\xbox", "$X\src", "$X\src\kernel", "$X\src\d3d", "$X\src\audio", "$X\src\input", "$X\src\apu", "$X\src\nv2a", "$X\src\usb", "$X\src\platform", "$Src\overlay") | ForEach-Object { "/I `"$_`"" }
 $Inc = $Inc -join " "
-"// SPDX-License-Identifier: GPL-2.0-or-later`r`nconst char ste_candidate_id[] = `"STE_CANDIDATE_ID=$BuildNumber;`";`r`nconst char ste_features[] = `"STE_FEATURES=button_prompts,texture_packs,query_scale_auto,sdl_gamepads,disc_image,texture_mod_packs,sound_mod_packs,recipe_mods,solo_destruction_mod,photo_mode,biollante_mod,stacked_recipes,roster_slots,show_fps,cas,aa,skip_intros;`";`r`n" | Set-Content "$Obj\ste_candidate_id.c" -Encoding ascii
+"// SPDX-License-Identifier: GPL-2.0-or-later`r`nconst char ste_candidate_id[] = `"STE_CANDIDATE_ID=$BuildNumber;`";`r`nconst char ste_features[] = `"STE_FEATURES=button_prompts,texture_packs,query_scale_auto,sdl_gamepads,disc_image,texture_mod_packs,sound_mod_packs,recipe_mods,solo_destruction_mod,photo_mode,biollante_mod,stacked_recipes,roster_slots,show_fps,cas,aa,skip_intros,camera_shake;`";`r`n" | Set-Content "$Obj\ste_candidate_id.c" -Encoding ascii
 $v = $Version.Split('.')
 @"
 // SPDX-License-Identifier: GPL-2.0-or-later

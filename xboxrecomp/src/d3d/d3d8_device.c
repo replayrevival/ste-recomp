@@ -91,7 +91,9 @@ float d3d8_video_cam_aspect_scale(void)
     const D3D8VideoCfg *c = d3d8_video_cfg();
     if (c->aspect != D3D8V_ASPECT_WIDE) return 1.0f;
     if (c->menu_aspect == D3D8V_ASPECT_PILLAR && d3d8_front_end_active()) return 1.0f;   /* c102: menu cameras keep their native 4:3 projection */
-    return (4.0f / 3.0f) / ((float)c->render_w / (float)c->render_h);
+    {   float k = (4.0f / 3.0f) / ((float)c->render_w / (float)c->render_h);
+        return k > 0.998f && k < 1.002f ? 1.0f : k;   /* a 4:3 surface rounded to whole pixels */
+    }
 }
 float d3d8_xmap_s(void) { return g_xmap_s; }
 float d3d8_xmap_o(void) { return g_xmap_o; }
@@ -176,13 +178,17 @@ const D3D8VideoCfg *d3d8_video_cfg(void)
             { int up = rsc > 0.0f && rsc < 0.999f; vid_get("STE_VIDEO_UPSCALE", "upscale", ini, b, sizeof(b)); if (!_stricmp(b, "bilinear") || !_stricmp(b, "off")) up = 0; else if (!_stricmp(b, "fsr1") || !_stricmp(b, "fsr")) up = 1; g_vcfg.upscale = up; }
             vid_get("STE_VIDEO_FSR_SHARPNESS", "fsr_sharpness", ini, b, sizeof(b)); g_vcfg.fsr_sharp = b[0] ? (float)atof(b) : 0.25f;
         }
+        /* A window narrower than 4:3 keeps the 4:3 picture: it is drawn at 4:3 and the scan-out adds bars above and below (nothing is squeezed or cut off). */
+        int narrow = asp == D3D8V_ASPECT_WIDE && (ULONGLONG)W * 3 < (ULONGLONG)H * 4;
+        if (narrow) eff *= (float)W * 3.0f / ((float)H * 4.0f);
         rh = (UINT)(480.0f * eff + 0.5f);
-        rw = asp == D3D8V_ASPECT_WIDE ? (UINT)((float)rh * (float)W / (float)H + 0.5f) : (UINT)(640.0f * eff + 0.5f);
-        if (rh < 480) rh = 480; if (rw < 640 && asp != D3D8V_ASPECT_WIDE) rw = 640;
+        rw = asp == D3D8V_ASPECT_WIDE && !narrow ? (UINT)((float)rh * (float)W / (float)H + 0.5f) : (UINT)(640.0f * eff + 0.5f);
+        if (rh < 480) rh = 480; if (rw < 640 && (asp != D3D8V_ASPECT_WIDE || narrow)) rw = 640;
         if (rw > 16384) rw = 16384; if (rh > 16384) rh = 16384;
         g_vcfg.scale = (float)rh / 480.0f; g_vcfg.out_w = W; g_vcfg.out_h = H; g_vcfg.render_w = rw; g_vcfg.render_h = rh;
         g_vcfg.mode = mode; g_vcfg.aspect = asp;
         { int ma = D3D8V_ASPECT_PILLAR; vid_get("STE_VIDEO_MENU_ASPECT", "menu_aspect", ini, b, sizeof(b)); if (!_stricmp(b, "stretch")) ma = D3D8V_ASPECT_STRETCH; else if (!_stricmp(b, "wide")) ma = D3D8V_ASPECT_WIDE; g_vcfg.menu_aspect = ma; }
+        vid_get("STE_VIDEO_HUD_BAR_FIT", "hud_bar_fit", ini, b, sizeof(b)); g_vcfg.hud_bar_fit = b[0] == '1' || !_stricmp(b, "on") || !_stricmp(b, "true");
         { /* c119: ste_video.ini render_threads (0 = auto): vertex-pack worker threads of the Kelvin translator; KELVIN_THREADS in the environment wins */
           vid_get("STE_VIDEO_RENDER_THREADS", "render_threads", ini, b, sizeof(b));
           if (b[0] && atoi(b) > 0 && !getenv("KELVIN_THREADS")) _putenv_s("KELVIN_THREADS", b); }

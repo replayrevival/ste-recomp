@@ -122,6 +122,7 @@ static int cb_apply(void *u, const char *key, const char *value)
     if (!strcmp(key, "video.aa")) { ste_postfx_set_aa(value); return STE_APPLIED_NOW; }
     if (!strcmp(key, "video.cas")) { ste_postfx_set_cas(value); return STE_APPLIED_NOW; }
     if (!strcmp(key, "video.skip_intros")) return STE_APPLIED_AFTER_RESTART;   /* 0.4.5: read once at the first movie */
+    if (!strcmp(key, "video.camera_shake")) return STE_APPLIED_AFTER_RESTART;   /* 0.4.6: read once at first use */
     if (ends_with(key, "show_fps")) { ste_postfx_set_show_fps(value); return STE_APPLIED_NOW; }
     if (ends_with(key, "hide_cursor")) { g_cursor_mode = !strcmp(value, "always") ? 1 : !strcmp(value, "never") ? 2 : 0; return STE_APPLIED_NOW; }
     if (!strcmp(key, "camera.open_photo_mode")) { extern void ste_photo_request(int on); ste_photo_request(value[0] && strcmp(value, "0") && strcmp(value, "off")); return STE_APPLIED_NOW; }   /* 0.3.1: the overlay's "Photo mode" entry */

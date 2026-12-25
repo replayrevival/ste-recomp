@@ -739,6 +739,21 @@ static void bridge_run_thread_inline(recomp_func_t fn, uint32_t ctx1,
     xbox_GuestCpuLeaveCallback(took);
 }
 
+/* A worker with no stack stops the run. Running it inline instead deadlocks
+ * as soon as the worker idles waiting for requests, and the hang shows up far
+ * from its cause. */
+static void bridge_no_thread_stack(const char *who, uint32_t start_routine)
+{
+    int live, cap;
+
+    xbox_ThreadStackCounts(&live, &cap);
+    fprintf(stderr, "  [KERNEL] %s: no stack for worker 0x%08X: %s (%d live, "
+            "cap %d); stopping\n", who, start_routine,
+            live >= cap ? "cap reached" : "heap exhausted", live, cap);
+    fflush(stderr);
+    ExitProcess(1);
+}
+
 void guest_cpu_join(void);
 void guest_cpu_part(void);
 
@@ -969,11 +984,7 @@ static void bridge_PsCreateSystemThreadEx(void)
                 stack_top = xbox_AllocThreadStack();
 
                 if (!stack_top) {
-                    fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: out of "
-                            "thread stacks, running worker 0x%08X inline\n",
-                            start_routine);
-                    fflush(stderr);
-                    bridge_run_thread_inline(fn, start_context1, start_context2);
+                    bridge_no_thread_stack("PsCreateSystemThreadEx", start_routine);
                 } else {
                     bridge_spawn_guest_thread(fn, start_context1, start_context2,
                                               stack_top, xbox_handle_ptr,
@@ -2992,7 +3003,10 @@ static volatile LONG g_vbl_declined;
  * the ISR has returned and the watch is re-armed. */
 static volatile LONG g_vbl_tick_busy;
 /* When the vblank-ack thread last saw the PCRTC bit acked or down: the low
- * 32 bits of kernel_clock_ms(), compared by unsigned difference. */
+ * 32 bits of GetTickCount(), compared by unsigned difference. Not
+ * kernel_clock_ms(): xbox_VblankAckHeld reads it on every push-buffer ack
+ * pass, and a performance-counter read there was 4-6% of the executor
+ * thread. The tick's 16 ms steps are nothing against VBL_ACK_LATE_MS. */
 static volatile LONG g_vbl_ack_seen_ms;
 
 static DWORD WINAPI kernel_vblank_ack_thread(LPVOID unused)
@@ -3010,7 +3024,7 @@ static DWORD WINAPI kernel_vblank_ack_thread(LPVOID unused)
             &BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PMC_INTR_0),
             &g_vbl_tick_busy, g_vbl_ack_event, &late_ms);
         if (r != XBOX_VBL_ACK_REARMED)
-            InterlockedExchange(&g_vbl_ack_seen_ms, (LONG)(uint32_t)kernel_clock_ms());
+            InterlockedExchange(&g_vbl_ack_seen_ms, (LONG)GetTickCount());
         if (r == XBOX_VBL_ACK_LATE) {
             InterlockedIncrement(&g_vbl_ack_late);
             if (late_ms > g_vbl_ack_late_max)
@@ -3035,7 +3049,7 @@ int xbox_VblankAckHeld(void)
         return 0;
     if (g_vbl_tick_busy)
         return 1;
-    return (uint32_t)kernel_clock_ms() - (uint32_t)g_vbl_ack_seen_ms
+    return (uint32_t)GetTickCount() - (uint32_t)g_vbl_ack_seen_ms
            <= VBL_ACK_LATE_MS;
 }
 
@@ -3060,7 +3074,7 @@ static BOOL CALLBACK kernel_vblank_ack_init(PINIT_ONCE o, PVOID p, PVOID *c)
     g_vbl_ack_event = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!g_vbl_ack_event)
         return FALSE;
-    InterlockedExchange(&g_vbl_ack_seen_ms, (LONG)(uint32_t)kernel_clock_ms());
+    InterlockedExchange(&g_vbl_ack_seen_ms, (LONG)GetTickCount());
     t = CreateThread(NULL, 0, kernel_vblank_ack_thread, NULL, 0, NULL);
     if (!t) {
         CloseHandle(g_vbl_ack_event);
@@ -3297,6 +3311,55 @@ static void kernel_vblank_raise(void)
     }
     default:
         break;                          /* the holder runs it */
+    }
+}
+
+/* A software-method trap (xbox_Nv2aPgraphRaise) latched in PGRAPH: the
+ * GPU thread asks, and the timer thread, which has a guest stack and a TIB,
+ * calls the NV2A ISR on its next pass. The ISR sees PMC_INTR_0's PGRAPH bit
+ * and queues its DPC, which runs the title's handler. Masked (the DPC has
+ * PMC_INTR_EN_0 down), the bit stays latched for that DPC's next look. */
+static volatile LONG g_gpu_trap_wanted;
+
+void xbox_Nv2aRaiseGpuIrq(void)
+{
+    InterlockedExchange(&g_gpu_trap_wanted, 1);
+    xbox_HostTimerWake();
+}
+
+static void kernel_gpu_trap_deliver(void)
+{
+    kernel_call_isr(NV2A_VECTOR);
+}
+
+static void kernel_gpu_trap_tick(void)
+{
+    if (!InterlockedExchange(&g_gpu_trap_wanted, 0))
+        return;
+    if (!xbox_GetConnectedInterrupt(NV2A_VECTOR)
+        || !(BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PMC_INTR_0) & (1u << 12))
+        || !InterlockedCompareExchange((volatile LONG *)&BRIDGE_MEM32(
+               XBOX_NV2A_REG_BASE + NV2A_PMC_INTR_EN_0), 0, 0))
+        return;
+    xbox_IrqSetHandler(XBOX_IRQ_PGRAPH, kernel_gpu_trap_deliver);
+    /* As the vblank is delivered (kernel_vblank_raise). */
+    switch (xbox_IrqSafePointsOn() ? xbox_IrqPost(XBOX_IRQ_PGRAPH)
+                                   : XBOX_IRQ_UNGATED) {
+    case XBOX_IRQ_GATED:
+        kernel_gpu_trap_deliver();
+        xbox_DispatchGateLeave();
+        break;
+    case XBOX_IRQ_UNGATED: {
+        int gated = xbox_DispatchGateTryEnter();
+        if (!gated)
+            xbox_IrqNoteUngated(XBOX_IRQ_PGRAPH);
+        kernel_gpu_trap_deliver();
+        if (gated)
+            xbox_DispatchGateLeave();
+        break;
+    }
+    default:
+        break;
     }
 }
 
@@ -3832,6 +3895,7 @@ static void kernel_timer_loop_ns(void)
          * drains at a raise runs now rather than at the next edge. */
         xbox_HostTimerSleepNs(wait);
         kernel_vblank_tick_ns(xbox_HostNowNs(), &vbl_next);
+        kernel_gpu_trap_tick();
         busy = kernel_drain_dpcs(&ran);   /* deferred work, before due timers */
         now_ms = kernel_timer_clock_ms();
         kernel_fire_timers(now_ms, &timer_due);
@@ -3964,6 +4028,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
         TD_BEGIN(1);
         kernel_vblank_tick();  /* the GPU's frame clock */
         TD_END(1);
+        kernel_gpu_trap_tick();
         /* DPCs and timer DPCs run at DISPATCH_LEVEL, so not while a guest
          * thread is there (xbox_DispatchTryAcquire): they wait for the next
          * tick, as they would wait for IRQL to drop on the console. The
@@ -4994,8 +5059,25 @@ static void bridge_NtReadFile(void)
         static int slow = -1, jit; if (slow < 0) { const char *e = getenv("STE_DISK_SLOW_MS"); slow = e ? atoi(e) : 0; jit = getenv("STE_DISK_SLOW_JITTER") != NULL; }
         if (slow > 0) Sleep(jit ? (DWORD)(rand() % (2 * slow + 1)) : (DWORD)slow);
     }
-    g_eax = (uint32_t)xbox_NtReadFile(handle, NULL, NULL, NULL, &ios,
-                XBOX_TO_NATIVE(buffer_va), length, poff);
+    /* The kernel keeps a file's current byte offset only for a synchronous
+     * file object; a read on an asynchronous one leaves it where it was. The
+     * host read below moves it to the end of the read, so a title that keeps
+     * its own cursor and moves the pointer itself once the read completes
+     * would advance twice and skip every other chunk. */
+    {
+        int keep_pos = poff && bridge_async_io_enabled() &&
+                       bridge_handle_is_async(STACK_ARG(0));
+        XBOX_FILE_POSITION_INFORMATION pos;
+        XBOX_IO_STATUS_BLOCK pios;
+        if (keep_pos && xbox_NtQueryInformationFile(handle, &pios, &pos,
+                sizeof pos, XboxFilePositionInformation) != STATUS_SUCCESS)
+            keep_pos = 0;
+        g_eax = (uint32_t)xbox_NtReadFile(handle, NULL, NULL, NULL, &ios,
+                    XBOX_TO_NATIVE(buffer_va), length, poff);
+        if (keep_pos)
+            xbox_NtSetInformationFile(handle, &pios, &pos, sizeof pos,
+                                      XboxFilePositionInformation);
+    }
     /* c373: let the exe re-word UI text in what was just read (ste_text.c); default is a no-op */
     if ((NTSTATUS)g_eax >= 0 && ios.Information >= 8) {
         /* the buffer can sit in a page the runtime keeps read-only (write watch): lift that for the duration of the edit */
@@ -7674,62 +7756,7 @@ static void bridge_RtlUshortByteSwap(void)
 }
 
 /* ── Rtl Critical sections (ordinals 278, 295, 306) ─────────
- * 277/294 (plain Enter/Leave) are routed via the xbox_Rtl* wrappers already.
- *
- * TryEnter cannot reuse xbox_cs_shadow (it is private to kernel_rtl.c), so it
- * keeps its own keyed host-lock table: guest critical-section address -> host
- * CRITICAL_SECTION, created and probed under a guard.  Only the try path uses
- * it, so entering with Try and leaving with LeaveCriticalSection are both
- * routed at the shadow level and stay consistent on the host side. */
-
-#define BRIDGE_TRY_CS_SLOTS 512
-
-typedef struct {
-    uint32_t key;             /* guest critical section; 0 means free */
-    int      ready;
-    CRITICAL_SECTION cs;
-} BRIDGE_TRY_CS_SLOT;
-
-static BRIDGE_TRY_CS_SLOT g_try_cs[BRIDGE_TRY_CS_SLOTS];
-static CRITICAL_SECTION g_try_cs_guard;
-static int g_try_cs_guard_ready;
-
-static void bridge_try_cs_init_guard(void)
-{
-    /* First call in practice comes from the title's main thread during setup;
-     * a second InitializeCriticalSection on the same object is benign. */
-    if (!g_try_cs_guard_ready) {
-        InitializeCriticalSection(&g_try_cs_guard);
-        g_try_cs_guard_ready = 1;
-    }
-}
-
-static CRITICAL_SECTION *bridge_try_cs_shadow(uint32_t guest)
-{
-    size_t home, i;
-
-    bridge_try_cs_init_guard();
-    EnterCriticalSection(&g_try_cs_guard);
-    home = (size_t)((guest >> 4) % BRIDGE_TRY_CS_SLOTS);
-    for (i = 0; i < BRIDGE_TRY_CS_SLOTS; i++) {
-        BRIDGE_TRY_CS_SLOT *slot = &g_try_cs[(home + i) % BRIDGE_TRY_CS_SLOTS];
-        if (slot->key == guest) {
-            LeaveCriticalSection(&g_try_cs_guard);
-            return &slot->cs;
-        }
-        if (slot->key == 0) {
-            if (!slot->ready) {
-                InitializeCriticalSection(&slot->cs);
-                slot->ready = 1;
-            }
-            slot->key = guest;
-            LeaveCriticalSection(&g_try_cs_guard);
-            return &slot->cs;
-        }
-    }
-    LeaveCriticalSection(&g_try_cs_guard);
-    return NULL;
-}
+ * 277/294/306 go through the xbox_Rtl* wrappers, which share one lock. */
 
 /* 278: VOID RtlEnterCriticalSectionAndRegion(PRTL_CRITICAL_SECTION) */
 static void bridge_RtlEnterCriticalSectionAndRegion(void)
@@ -7748,9 +7775,8 @@ static void bridge_RtlLeaveCriticalSectionAndRegion(void)
 /* 306: BOOLEAN RtlTryEnterCriticalSection(PRTL_CRITICAL_SECTION) */
 static void bridge_RtlTryEnterCriticalSection(void)
 {
-    CRITICAL_SECTION *cs = bridge_try_cs_shadow(STACK_ARG(0));
-    if (!cs) { g_eax = 0; return; }
-    g_eax = TryEnterCriticalSection(cs) ? 1 : 0;
+    g_eax = xbox_RtlTryEnterCriticalSection(
+        (PRTL_CRITICAL_SECTION)XBOX_TO_NATIVE(STACK_ARG(0))) ? 1 : 0;
 }
 
 /* ── Rtl Misc stubs (ordinals 288, 297, 319, 321) ─────────── */
@@ -7837,6 +7863,12 @@ typedef struct { uint32_t guest_va; HANDLE host_handle; uint32_t in_use; } KE_SH
 static KE_SHADOW_SLOT g_ke_shadow[KE_SHADOW_SIZE];
 static CRITICAL_SECTION g_ke_shadow_cs;
 static int g_ke_shadow_init;
+/* One past the highest slot ever used. Slots are taken lowest-first, so the
+ * searches stop here instead of walking all 4096: KeSetEvent and
+ * KeWaitForSingleObject look a VA up on every call, and a title that signals
+ * its worker threads every frame (JSRF) spent whole host cores in a scan of
+ * 64 KB of mostly empty slots. Read and written under g_ke_shadow_cs. */
+static uint32_t g_ke_shadow_top;
 
 static void ke_shadow_init(void)
 {
@@ -7862,7 +7894,7 @@ static void ke_shadow_insert(uint32_t guest_va, HANDLE host)
     EnterCriticalSection(&g_ke_shadow_cs);
 
     /* Reuse an existing slot for this VA, if present. */
-    for (i = 0; i < KE_SHADOW_SIZE; i++) {
+    for (i = 0; i < g_ke_shadow_top; i++) {
         if (g_ke_shadow[i].in_use && g_ke_shadow[i].guest_va == guest_va) {
             if (g_ke_shadow[i].host_handle && g_ke_shadow[i].host_handle != host)
                 CloseHandle(g_ke_shadow[i].host_handle);
@@ -7878,6 +7910,8 @@ static void ke_shadow_insert(uint32_t guest_va, HANDLE host)
             g_ke_shadow[i].in_use      = 1;
             g_ke_shadow[i].guest_va    = guest_va;
             g_ke_shadow[i].host_handle = host;
+            if (i >= g_ke_shadow_top)
+                g_ke_shadow_top = i + 1;
             LeaveCriticalSection(&g_ke_shadow_cs);
             return;
         }
@@ -7903,7 +7937,7 @@ static HANDLE ke_shadow_lookup(uint32_t guest_va)
     ke_shadow_init();
 
     EnterCriticalSection(&g_ke_shadow_cs);
-    for (i = 0; i < KE_SHADOW_SIZE; i++) {
+    for (i = 0; i < g_ke_shadow_top; i++) {
         if (g_ke_shadow[i].in_use && g_ke_shadow[i].guest_va == guest_va) {
             h = g_ke_shadow[i].host_handle;
             break;
@@ -7924,7 +7958,7 @@ static void ke_shadow_remove(uint32_t guest_va)
     ke_shadow_init();
 
     EnterCriticalSection(&g_ke_shadow_cs);
-    for (i = 0; i < KE_SHADOW_SIZE; i++) {
+    for (i = 0; i < g_ke_shadow_top; i++) {
         if (g_ke_shadow[i].in_use && g_ke_shadow[i].guest_va == guest_va) {
             if (g_ke_shadow[i].host_handle)
                 CloseHandle(g_ke_shadow[i].host_handle);
@@ -7980,7 +8014,7 @@ static HANDLE ke_guest_event(uint32_t guest_va, int *type)
 
     ke_shadow_init();
     EnterCriticalSection(&g_ke_shadow_cs);
-    for (i = 0; i < KE_SHADOW_SIZE; i++) {
+    for (i = 0; i < g_ke_shadow_top; i++) {
         if (g_ke_shadow[i].in_use && g_ke_shadow[i].guest_va == guest_va) {
             h = g_ke_shadow[i].in_use == 2 ? g_ke_shadow[i].host_handle : NULL;
             LeaveCriticalSection(&g_ke_shadow_cs);
@@ -7994,6 +8028,8 @@ static HANDLE ke_guest_event(uint32_t guest_va, int *type)
                 g_ke_shadow[i].in_use      = 2;
                 g_ke_shadow[i].guest_va    = guest_va;
                 g_ke_shadow[i].host_handle = h;
+                if (i >= g_ke_shadow_top)
+                    g_ke_shadow_top = i + 1;
             }
             break;
         }
@@ -9602,7 +9638,7 @@ static void bridge_PsCreateSystemThread(void)
                 }
                 stack_top = xbox_AllocThreadStack();
                 if (!stack_top) {
-                    bridge_run_thread_inline(fn, start_context1, start_context2);
+                    bridge_no_thread_stack("PsCreateSystemThread", start_routine);
                 } else {
                     bridge_spawn_guest_thread(fn, start_context1, start_context2,
                                               stack_top, xbox_handle_ptr, 0);

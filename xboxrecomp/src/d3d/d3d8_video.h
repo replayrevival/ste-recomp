@@ -24,6 +24,7 @@ typedef struct D3D8VideoCfg {
     int   display;            /* c252: ste_video.ini display = <n> (0-based, SDL3 SDL_GetDisplays order, as written by the launcher); -1 = not set (primary) */
     int   mon_x, mon_y;       /* c252: top-left of the monitor the window opens on, virtual-screen pixels */
     int   mon_w, mon_h;       /* c252: its size in pixels */
+    int   hud_bar_fit;        /* ste_video.ini hud_bar_fit = 1: trim the health-bar fill to the opening in its frame (the game draws a full bar 2 units too wide); 0 (default) = as the game draws it */
 } D3D8VideoCfg;
 
 /* c252: set by the host exe (ste_pb_hook.c, SDL3) before the config is read: fills `bounds` (virtual-screen pixels) of display `index` in SDL_GetDisplays order and the number of displays

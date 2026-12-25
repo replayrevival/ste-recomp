@@ -2740,6 +2740,57 @@ static void texinv_note(uint32_t off, uint32_t fmt, uint32_t verts, uint32_t fra
     { static uint32_t lastd; if (frame - lastd >= 3000u) { lastd = frame; texinv_dump(); } }   /* periodic: the harness kills the process, atexit would not run */
 }
 
+/* hud_bar_fit: the HUD frame art (240x72, one quad per fighter, drawn before its bar) has a 157-texel opening for the health bar, but the game draws a full bar 159 units wide, over the
+ * frame's end. Remember each frame quad's opening, then trim the plain fill quads that follow in the bar's row. Guest screen units; off unless ste_video.ini hud_bar_fit = 1. */
+static struct { uint32_t frame; float x0, x1, y0, y1; } g_barwin[8];
+static unsigned g_barwin_n;
+static void hud_bar_frame(uint32_t count, int (*fetch)(uint32_t, Vec4 *), const float tex_scale[4][2])
+{
+    Vec4 v[16]; OutVertex o[4]; uint32_t tw = 0, th = 0, tp; size_t tb; float x0, x1, y0, y1, ulo, s, sy; unsigned i, k;
+    if (count != 4 || !K.program_mode || !K.tex[0].offset) return;
+    tex_geometry(&K.tex[0], &tw, &th, &tp, &tb);
+    if (tw != 240 || th != 72) return;
+    for (i = 0; i < 4; ++i) { if (!fetch(i, v)) return; transform_vertex(v, &o[i], tex_scale); }
+    x0 = x1 = o[0].x; y0 = y1 = o[0].y; ulo = o[0].tex[0][0];
+    for (i = 1; i < 4; ++i) {
+        if (o[i].x < x0) { x0 = o[i].x; ulo = o[i].tex[0][0]; }
+        if (o[i].x > x1) x1 = o[i].x;
+        if (o[i].y < y0) y0 = o[i].y;
+        if (o[i].y > y1) y1 = o[i].y;
+    }
+    if (x1 - x0 < 40.0f || y1 - y0 < 0.25f * (x1 - x0)) return;   /* the flat bar quads keep the frame's texture bound without using it */
+    s = (x1 - x0) / 240.0f; sy = (y1 - y0) / 72.0f;
+    for (k = 0; k < 8 && !(g_barwin[k].frame == K.frame && fabsf(g_barwin[k].y0 - (y0 + 2.0f * sy)) < 1.0f && fabsf(g_barwin[k].x0 - x0) < 80.0f * s); ++k) ;
+    if (k == 8) k = g_barwin_n++ & 7u;
+    g_barwin[k].frame = K.frame;
+    /* opening = texels 13..170 of the art; the quad is mirrored for one side (u is highest at its left edge) */
+    g_barwin[k].x0 = x0 + (ulo > 0.5f ? 70.0f : 13.0f) * s;
+    g_barwin[k].x1 = x0 + (ulo > 0.5f ? 227.0f : 170.0f) * s;
+    g_barwin[k].y0 = y0 + 2.0f * sy;
+    g_barwin[k].y1 = y0 + 12.0f * sy;
+}
+static int hud_bar_live(uint32_t count)
+{   /* a frame was drawn this frame: small quads take the CPU path, where they can be trimmed */
+    unsigned k;
+    if (count != 4) return 0;
+    for (k = 0; k < 8; ++k) if (g_barwin[k].frame == K.frame && g_barwin[k].x1 > g_barwin[k].x0) return 1;
+    return 0;
+}
+static void hud_bar_clip(OutVertex *src, uint32_t count)
+{
+    unsigned k, i;
+    if (count != 4) return;
+    for (k = 0; k < 8; ++k) {
+        float lo = g_barwin[k].x0, hi = g_barwin[k].x1, h = g_barwin[k].y1 - g_barwin[k].y0;
+        if (g_barwin[k].frame != K.frame || hi <= lo) continue;
+        for (i = 0; i < 4; ++i)
+            if (src[i].y < g_barwin[k].y0 || src[i].y > g_barwin[k].y1 || src[i].x < lo - 6.0f || src[i].x > hi + 6.0f) break;
+        if (i < 4 || fabsf(src[0].y - src[2].y) > 1.2f * h || fabsf(src[0].y - src[1].y) > 1.2f * h) continue;
+        for (i = 0; i < 4; ++i) { if (src[i].x < lo) src[i].x = lo; if (src[i].x > hi) src[i].x = hi; }
+        return;
+    }
+}
+
 static void submit(uint32_t count, int (*fetch)(uint32_t i, Vec4 v[16]))
 {
     long long _t0, _t1;
@@ -3018,13 +3069,15 @@ static void submit(uint32_t count, int (*fetch)(uint32_t i, Vec4 v[16]))
             }
         }
     }    _t1 = kperf_now(); g_kelvin_perf[0] += _t1 - _t0; _t0 = _t1;
+    int bar_fit = d3d8_video_cfg()->hud_bar_fit;
+    if (bar_fit) hud_bar_frame(count, fetch, (const float (*)[2])tex_scale);
     {   static uint32_t gmin = 0; int why = 0;
         if (!gmin) { const char *e = kenv("KELVIN_GPU_VP_MIN"); gmin = e ? (uint32_t)atoi(e) : 1u; if (!gmin) gmin = 1; }   /* c104: default 1 (was 48): draws under 48 vertices ran the CPU vertex-program interpreter on the render thread (~400 draws/frame in a Tokyo fight, ~4 ms); KELVIN_GPU_VP_MIN=48 restores the old threshold */
         if (!K.program_mode) why = 1;                                     /* fixed-function / no vertex program */
         else if (!gpu_vp_mode()) why = 2;                                 /* KELVIN_CPU_VP */
         else if (count < gmin) why = 3;                                   /* below KELVIN_GPU_VP_MIN (default 48 vertices) */
         else if (g_rhw_legacy || g_kelvin_log_draws || kenv("KELVIN_DUMP_VP") || kenv("KELVIN_LOG_FRAME")) why = 4;   /* debug / legacy */
-        else if (!textured[0] && count <= 16) why = 5;                    /* tiny untextured draw */
+        else if ((!textured[0] && count <= 16) || (bar_fit && hud_bar_live(count))) why = 5;                    /* tiny untextured draw */
         else if (K.prim == 1 && kelvin_point_sprites()) why = 7;          /* c327: point sprites are expanded to quads on the CPU path */
         if (!why) {
             if (gpu_vp_draw(dev, count, fetch, prim, textured, tex, tex_scale)) { kpath_note(0, count); return; }
@@ -3108,6 +3161,7 @@ static void submit(uint32_t count, int (*fetch)(uint32_t i, Vec4 v[16]))
                     K.attr_format[0]);
         }
     }
+    if (bar_fit) hud_bar_clip(src, count);
     /* c295: hit/impact screen flash in the widened view. The game sizes this quad (untextured, SRC_ALPHA blend, no depth, centred, 4:3-shaped, a non-canonical screen-space program) from the horizontal projection scale, which
      * the Hor+ widening shrinks by (4/3)/aspect in BOTH axes: it overshoots the original 4:3 view by ~1.5x, so at 16:9 it still covers the screen but on an ultrawide window it fell to ~0.83 of it, a hard-edged inset rectangle.
      * Scaling it about its centre by logical_w/640 restores the original quad exactly (955x717 in the 640x480 space); the x stretch of kelvin_apply_xmap then spreads it across the wide surface.

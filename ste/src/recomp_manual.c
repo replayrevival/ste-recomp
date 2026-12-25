@@ -878,6 +878,9 @@ void sub_0001F740(void)
             if (vc->aspect == D3D8V_ASPECT_WIDE && vc->menu_aspect == D3D8V_ASPECT_PILLAR && gs != 4u && !cf_fe_seen && !(cf_ex && rr == 0x0008816Du) && cf_cam_ok((uint32_t)g_ecx)) {
                 if (nlog++ < 16) { fprintf(stderr, "[CAMFIX] ret=0x%08X cam=0x%08X state=0x%X k %.4f -> 1\n", rr, (unsigned)g_ecx, gs, k); fflush(stderr); }
                 k = 1.0f;
+                /* c503: a fight set up before the front end was ever reached (attract demo) takes this branch too: ask for the HUD projection once
+                 * the match scene is built, as the branch below does. Without it the 3D HUD parts (portraits, bar fills) were drawn wider than their frames. */
+                if (gs == 1u && (uint32_t)g_ecx == 0x00425EB0u && rr == 0x0008816Du && cf_load_on()) { g_hud25_pending = 1; g_hud25_tick = GetTickCount(); }
             } else if (vc->aspect == D3D8V_ASPECT_WIDE && vc->menu_aspect == D3D8V_ASPECT_PILLAR && gs == 1u && (uint32_t)g_ecx == 0x00425EB0u && rr == 0x0008816Du && cf_load_on()) {
                 /* c170: the state-1 call re-projects the shared camera 0x425EB0 with the Hor+ aspect (0.5625) just before the LOADING screen, which is drawn through it (picture 75 % wide, attract
                  * matches and every match after a front-end visit). Keep it native here; STE_LOADING_CAMFIX=0 restores the squeeze. */
@@ -1014,6 +1017,25 @@ void ste_fe_camera_tick(void)
     if (cur.f == nat.f || !(fov.f > 0.05f && fov.f < 2.6f) || !(fr.f > nr.f)) return;
     if (nlog++ < 8) { fprintf(stderr, "[CAMFIX] front-end entry: camera 0x%08X aspect %.4f -> %.4f (stored fields only)\n", cam, cur.f, nat.f); fflush(stderr); }
     ste_cam_apply_aspect(cam, nat.f, 0x0007F72Au, nat.u);
+}
+
+/* 0.4.6 effect toggle: [video] camera_shake, 1 (default) = as the game does it, 0 = off. */
+static int ste_fx_on(const char *key, const char *env)
+{
+    char b[8] = ""; const char *e = getenv(env), *iv = getenv("STE_VIDEO_INI"); int on;
+    if (e && *e) strncpy(b, e, sizeof b - 1);
+    else if (iv && *iv) GetPrivateProfileStringA("video", key, "1", b, sizeof b, iv);
+    on = b[0] != '0' && _stricmp(b, "off") != 0;
+    if (!on) { fprintf(stderr, "[FX] %s off\n", key); fflush(stderr); }
+    return on;
+}
+/* before hook on the shake start routine sub_001F3030(vec, float intensity, flag): every camera shake (footsteps, impacts, moves) goes through it */
+int ste_hook_fx_shake(void)
+{
+    static int on = -1;
+    if (on < 0) on = ste_fx_on("camera_shake", "STE_VIDEO_CAMERA_SHAKE");
+    if (!on) G32(g_esp + 8) = 0;
+    return 0;
 }
 
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va)

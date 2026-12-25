@@ -231,3 +231,12 @@ New keys in `ste_video.ini` `[video]`. All are off by default, and off is the or
 
 Log lines: `[MOVIE] skip_intros=<mode>` at the first movie and `[MOVIE] skipped <name>`, `[MOVIE] still screens off`.
 Photo mode now freezes the fight (it kept running in 0.4.4).
+
+## 0.4.6 additions (c520)
+| Key (`ste_video.ini` `[video]`) | Values (default first) | Env override | Overlay apply |
+|---|---|---|---|
+| `hud_bar_fit` | `0` \| `1` (trim the health-bar fill to the opening in its frame; the game itself draws a full bar 2 units too wide) | `STE_VIDEO_HUD_BAR_FIT` | restart |
+| `camera_shake` | `1` \| `0` (0 = footsteps, impacts and moves no longer shake the camera) | `STE_VIDEO_CAMERA_SHAKE` | restart |
+
+- The HUD keeps the original 4:3 layout, centred, at every window size. Wider windows show more of the scene; windows narrower than 4:3 show the 4:3 picture with bars above and below. The 3D picture is never stretched.
+- Started with no game folder, the exe asks the player to start it from the launcher and offers to open `launcher.exe` next to it. With `STE_NO_DIALOG` set it only writes the `[CONFIG]` line and exits with code 2.

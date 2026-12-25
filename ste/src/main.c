@@ -130,6 +130,26 @@ static int ste_fail(int code, const WCHAR *msg)
     return code;
 }
 
+/* Started directly (double-click) with no game folder: players get told where to start the game, with the launcher one click away. Scripts and the launcher set
+ * STE_NO_DIALOG and keep the technical line on stderr. The release folder has launcher.exe next to this exe. */
+static int ste_no_game_path(const WCHAR *tech)
+{
+    WCHAR dir[MAX_PATH], exe[MAX_PATH], cmd[MAX_PATH + 4], *sl;
+    fprintf(stderr, "[CONFIG] %ls\n", tech);
+    if (GetEnvironmentVariableW(L"STE_NO_DIALOG", NULL, 0)) return 2;
+    GetModuleFileNameW(NULL, dir, MAX_PATH); sl = wcsrchr(dir, L'\\'); if (sl) *sl = 0;
+    swprintf_s(exe, MAX_PATH, L"%ls\\launcher.exe", dir);
+    if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) {
+        MessageBoxW(NULL, L"Please start Godzilla STE from the Replay Revival launcher.", L"Godzilla STE", MB_ICONINFORMATION);
+    } else if (MessageBoxW(NULL, L"Please start Godzilla STE from the Replay Revival launcher.\n\nOpen the launcher now?", L"Godzilla STE", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+        STARTUPINFOW si; PROCESS_INFORMATION pi; ZeroMemory(&si, sizeof si); si.cb = sizeof si;
+        swprintf_s(cmd, MAX_PATH + 4, L"\"%ls\"", exe);
+        if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+        else MessageBoxW(NULL, L"The launcher did not start. Please open launcher.exe in the game folder.", L"Godzilla STE", MB_ICONERROR);
+    }
+    return 2;
+}
+
 static int ste_resolve_game(void)
 {
     WCHAR raw[MAX_PATH] = L"", full[MAX_PATH], msg[MAX_PATH + 200]; int argc = 0, i, from_cli = 0; WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -144,7 +164,7 @@ static int ste_resolve_game(void)
     else {   /* neither given: a default.xbe next to the exe */
         WCHAR *sl; GetModuleFileNameW(NULL, raw, MAX_PATH); sl = wcsrchr(raw, L'\\'); if (sl) *sl = 0;
         swprintf_s(full, MAX_PATH, L"%ls\\default.xbe", raw);
-        if (GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES) { if (argv) LocalFree(argv); return ste_fail(2, L"no game folder given: use --game <folder that contains default.xbe> (or set STE_GAME_PATH)"); }
+        if (GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES) { if (argv) LocalFree(argv); return ste_no_game_path(L"no game folder given: use --game <folder that contains default.xbe> (or set STE_GAME_PATH)"); }
         g_game_src = "exe folder";
     }
     if (argv) LocalFree(argv);

@@ -189,3 +189,10 @@ mode = "before"
 addr = 0x00032630
 fn   = "ste_hook_script_check"
 mode = "before"
+
+
+# 0.4.6 effect toggle [video] camera_shake: sub_001F3030 starts a camera shake (arg 2 = intensity); the hook zeroes it when the toggle is off.
+[[hook]]
+addr = 0x001F3030
+fn   = "ste_hook_fx_shake"
+mode = "before"

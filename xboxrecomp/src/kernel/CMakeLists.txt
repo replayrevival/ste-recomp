@@ -41,7 +41,6 @@ set(KERNEL_SOURCES
 )
 
 # Online session tunnel (host/join over a relay), its session recipe/sync and the vendored Monocypher: OFF for the 0.4.x releases (not shipped before 0.6).
-# The online tunnel sources are not part of this source tree (planned for a later release).
 option(STE_WITH_ONLINE "compile the online tunnel (nvtunnel/nvsession/nvsync/monocypher)" OFF)
 if(STE_WITH_ONLINE)
     list(APPEND KERNEL_SOURCES nvtunnel.c nvsync.c nvsession.c nvtunnel_proto.c monocypher.c)
