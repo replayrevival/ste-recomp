@@ -4268,6 +4268,25 @@ static int heap_insert_free(int at, uint32_t addr, uint32_t size)
     return 1;
 }
 
+/* Zero a block that is being handed out again. The previous owner may have
+ * left its pages read-only: NtProtectVirtualMemory applies to the host pages
+ * and xbox_HeapFree does not undo it. A fresh allocation on the console is
+ * writable, so restore that first (same as contig_protect for contiguous
+ * memory). STE: a game file buffer marked read-only, freed and reused crashed
+ * the zero-fill a few seconds after start-up. */
+static void heap_zero_reused(uint32_t xbox_va, uint32_t size)
+{
+    void *p = (void *)((uintptr_t)xbox_va + g_memory_offset);
+    DWORD old;
+
+    if (!VirtualProtect(p, size, PAGE_READWRITE, &old)) {
+        fprintf(stderr, "  [HEAP] could not make reused block 0x%08X (%u bytes) writable: %lu\n",
+                xbox_va, size, GetLastError());
+        fflush(stderr);
+    }
+    memset(p, 0, size);
+}
+
 /* Take exactly `size` bytes, aligned, out of free block `i`; what is left in
  * front of and behind the piece stays free. Returns 0 when the block has no
  * room for them. Caller holds g_heap_lock. */
@@ -4292,7 +4311,7 @@ static uint32_t heap_carve_block(int i, uint32_t size, uint32_t alignment)
     g_heap_blocks[i].free = 0; g_heap_blocks[i].named = 0;
     if (back && !heap_insert_free(i + 1, start + size, back))
         g_heap_blocks[i].size += back;   /* table full: keep it attached */
-    memset((void *)((uintptr_t)start + g_memory_offset), 0, size);
+    heap_zero_reused(start, size);
     return start;
 }
 
@@ -5209,7 +5228,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
             }
             g_heap_blocks[i].free = 0; g_heap_blocks[i].named = 0;
             result = g_heap_blocks[i].addr;
-            memset((void *)((uintptr_t)result + g_memory_offset), 0, size);
+            heap_zero_reused(result, size);
             return result;
         }
     }

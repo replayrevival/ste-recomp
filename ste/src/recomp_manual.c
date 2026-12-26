@@ -1439,7 +1439,7 @@ static int ste_skip_mode(void)   /* [video] skip_intros: 0 off, 1 logos, 2 logos
 int ste_hook_script_check(void)
 {
     static const struct { uint32_t at; float from, to; } K[3] = { { 0x17C1u, 5.0f, 0.0f }, { 0x2380u, 23.0f, 99.0f }, { 0x23B0u, 33.0f, 99.0f } };
-    uint8_t *q; uint32_t size; int i;
+    uint8_t *q; uint32_t size; int i; DWORD old;
     const char *bf = getenv("STE_TEST_BOOT_FIGHT"); int fight = bf && *bf == '1';   /* test only, environment only: boot straight into an AI fight */
     if ((!ste_skip_mode() && !fight) || !g_ecx || g_edx < 17020u) return 0;
     q = (uint8_t *)GPTR(g_ecx);
@@ -1447,6 +1447,8 @@ int ste_hook_script_check(void)
     memcpy(&size, q + 0x28, 4);
     if (size != 17020u) return 0;
     for (i = 0; i < 3; i++) if (q[K[i].at] != 0x27 || memcmp(q + K[i].at + 1, &K[i].from, 4)) return 0;
+    /* The direct load path (no Z: cache) marks the script read-only; make it writable for the edit and put the game's setting back. */
+    if (!VirtualProtect(q, size, PAGE_READWRITE, &old)) return 0;
     if (ste_skip_mode()) {
         for (i = 0; i < 3; i++) memcpy(q + K[i].at + 1, &K[i].to, 4);
         {   /* after the storage check go straight to the opening video (30) or, for logos_intro, the title screen (22): the logo screens 24/26/25 are empty */
@@ -1462,6 +1464,7 @@ int ste_hook_script_check(void)
             fprintf(stderr, "[TEST] boot fight: attract movies switch on\n"); fflush(stderr);
         }
     }
+    VirtualProtect(q, size, old, &old);
     return 0;
 }
 int ste_hook_swap(void) { ste_pb_frame_hook(); return 0; }
