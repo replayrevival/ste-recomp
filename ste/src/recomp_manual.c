@@ -1038,8 +1038,20 @@ int ste_hook_fx_shake(void)
     return 0;
 }
 
+/* 0.4.7 effect toggle: [video] lens_flare, 1 (default) = as the game does it, 0 = off. sub_00202F90 is the draw method of the game's LensFlareFx (the
+ * chain of discs and glows some beam fights show); it takes no arguments and only draws. */
+extern void sub_00202F90(void);
+static void ste_fx_lens_flare_draw(void)
+{
+    static int on = -1;
+    if (on < 0) on = ste_fx_on("lens_flare", "STE_VIDEO_LENS_FLARE");
+    if (!on) { g_esp += 4; return; }
+    sub_00202F90();
+}
+
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 {
+    if (xbox_va == 0x00202F90u) return ste_fx_lens_flare_draw;
     if (xbox_va == 0x00015512u) return wrap_00015512;
     return (recomp_func_t)0;
 }

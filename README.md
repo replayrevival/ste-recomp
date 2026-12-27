@@ -55,6 +55,14 @@
 - About **6 GB of free disk space**: on the first run the game writes about 5.3 GB of save-disk images into its saves folder.
 - A controller is recommended. The keyboard works too.
 
+## What's new in v0.4.7
+
+- **Fixed a rare crash a few seconds after starting** (also in earlier versions). It happened when the game's cache file could not be opened, for example with a second copy running.
+- The launcher no longer starts a second copy of the game while one is running.
+- New video setting to switch off the **lens flare** that some beam attacks show. It is on by default, as in the original game.
+
+**Known issues:** as in 0.4.4 below, except photo mode.
+
 ## What's new in v0.4.6
 
 - **The HUD keeps its original shape** at every window size, from 5:4 to 32:9. Wide screens show more of the scene. Windows narrower than 4:3 now get black bars above and below, so nothing falls off the right side.

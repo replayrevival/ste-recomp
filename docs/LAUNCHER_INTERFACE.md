@@ -232,6 +232,13 @@ New keys in `ste_video.ini` `[video]`. All are off by default, and off is the or
 Log lines: `[MOVIE] skip_intros=<mode>` at the first movie and `[MOVIE] skipped <name>`, `[MOVIE] still screens off`.
 Photo mode now freezes the fight (it kept running in 0.4.4).
 
+## 0.4.7 additions (c550)
+| Key (`ste_video.ini` `[video]`) | Values (default first) | Env override | Overlay apply |
+|---|---|---|---|
+| `lens_flare` | `1` \| `0` (0 = the lens flare seen in some beam fights is not drawn) | `STE_VIDEO_LENS_FLARE` | restart |
+
+- Fixed: a rare crash a few seconds after start-up, seen when the game's cache file was unavailable (for example with a second copy running).
+
 ## 0.4.6 additions (c520)
 | Key (`ste_video.ini` `[video]`) | Values (default first) | Env override | Overlay apply |
 |---|---|---|---|
